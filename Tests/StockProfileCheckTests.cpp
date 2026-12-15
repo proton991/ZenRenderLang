@@ -1,7 +1,9 @@
+#include "StockExternalAuthoredFixture.h"
 #include <ZenRenderLang/Compiler.h>
 #include <ZenRender/Renderer/ScenePipeline.h>
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -646,6 +648,134 @@ int main()
             ok = ok
               && Expect(specRes.Succeeded() && NormalizePipeline(specRes.candidate, "GI/") == cppNorm,
                         "Importing Examples/Spec/03_typed_gi_bundle.zrl compiles and matches C++ stock reference");
+        }
+    }
+
+    // 7. M7: File-based stock composition asset Save -> Load (native registry alone) -> Save + separate layout sidecar
+    //    + visual edit export to separate asset leaving .zrl untouched.
+    if (ok)
+    {
+        const std::filesystem::path assetDir = std::filesystem::path(ZRL_TEST_TMP_DIR) / "m7_stock_assets";
+        std::error_code             ec;
+        std::filesystem::remove_all(assetDir, ec);
+        std::filesystem::create_directories(assetDir, ec);
+
+        const zen::zrl::CompileResult flatRes    = compiler.CompileFile(flatPath, stockRegistry);
+        const zen::zrl::CompileResult groupedRes = compiler.CompileFile(groupedPath, stockRegistry);
+        ok =
+            ok && Expect(flatRes.Succeeded() && groupedRes.Succeeded(), "Compiled flat & grouped stock ZRL for M7 asset tests");
+
+        const std::string flatAsset1    = (assetDir / "StockScene.zenpipeline").generic_string();
+        const std::string flatAsset2    = (assetDir / "StockScene.roundtrip.zenpipeline").generic_string();
+        const std::string flatLayout    = (assetDir / "StockScene.zenpipeline.layout").generic_string();
+        const std::string groupedAsset1 = (assetDir / "StockSceneGroupedGI.zenpipeline").generic_string();
+        const std::string groupedAsset2 = (assetDir / "StockSceneGroupedGI.roundtrip.zenpipeline").generic_string();
+        const std::string visualEditOut = (assetDir / "StockScene.sky_off_edit.zenpipeline").generic_string();
+
+        zen::zrl::Diagnostic    ioErr;
+        zen::rc::RenderPipeline nativeOnlyRef;
+        ok = ok && Expect(zen::rc::CreateScenePipeline(nativeOnlyRef), "Built fresh native-only stock registry");
+
+        // Write sidecar layout file beside flatAsset1 to confirm layout stays separate from .zenpipeline binary.
+        {
+            std::ofstream layoutOut(flatLayout, std::ios::binary | std::ios::trunc);
+            layoutOut << "{\"zoom\":1.0,\"nodes\":{\"Skybox\":{\"x\":120,\"y\":240}}}\n";
+        }
+
+        zen::rc::RenderPipeline loadedFlat;
+        std::string             flatBytes1;
+        std::string             flatBytes2;
+        ok = ok
+          && Expect(zen::zrl::SavePipelineAtomic(flatRes.candidate, flatAsset1, ioErr),
+                    "Saved flat stock composition to .zenpipeline file atomically")
+          && Expect(zen::zrl::LoadPipelineBinary(flatAsset1, nativeOnlyRef.registry, loadedFlat, ioErr)
+                        && loadedFlat.Validate(diagnostic),
+                    "Loaded flat stock .zenpipeline with native registry alone")
+          && Expect(zen::zrl::SavePipelineAtomic(loadedFlat, flatAsset2, ioErr),
+                    "Re-saved loaded flat stock composition to second .zenpipeline file")
+          && Expect(ReadTextFile(flatAsset1, flatBytes1) && ReadTextFile(flatAsset2, flatBytes2) && !flatBytes1.empty()
+                        && flatBytes1 == flatBytes2 && flatBytes1.find("zoom") == std::string::npos,
+                    "Flat stock .zenpipeline Save->Load->Save is byte-identical and keeps layout metadata separate")
+          && Expect(NormalizePipeline(loadedFlat) == cppNorm,
+                    "Loaded flat stock .zenpipeline matches normalized native reference");
+
+        zen::rc::RenderPipeline loadedGrouped;
+        std::string             groupedBytes1;
+        std::string             groupedBytes2;
+        ok = ok
+          && Expect(zen::zrl::SavePipelineAtomic(groupedRes.candidate, groupedAsset1, ioErr),
+                    "Saved GI-grouped stock composition to .zenpipeline file atomically")
+          && Expect(zen::zrl::LoadPipelineBinary(groupedAsset1, nativeOnlyRef.registry, loadedGrouped, ioErr)
+                        && loadedGrouped.Validate(diagnostic),
+                    "Loaded GI-grouped stock .zenpipeline with native registry alone")
+          && Expect(zen::zrl::SavePipelineAtomic(loadedGrouped, groupedAsset2, ioErr),
+                    "Re-saved loaded GI-grouped stock composition")
+          && Expect(ReadTextFile(groupedAsset1, groupedBytes1) && ReadTextFile(groupedAsset2, groupedBytes2)
+                        && !groupedBytes1.empty() && groupedBytes1 == groupedBytes2,
+                    "GI-grouped stock .zenpipeline Save->Load->Save is byte-identical")
+          && Expect(NormalizePipeline(loadedGrouped, "GI/") == cppNorm,
+                    "Loaded GI-grouped stock .zenpipeline matches expanded normalized native reference");
+
+        // Export a simulated visual edit (Skybox.visible = false) to a separate asset; .zrl remains untouched.
+        zen::rc::RenderPipeline visualEditPipe = loadedFlat;
+        for (zen::rc::RenderStep& step : visualEditPipe.steps)
+        {
+            if (step.name == zen::NameID("Skybox"))
+            {
+                step.parameters.push_back({zen::NameID("visible"), false});
+            }
+        }
+        zen::rc::RenderPipeline reloadedEdit;
+        ok = ok
+          && Expect(
+                 visualEditPipe.Validate(diagnostic) && zen::zrl::SavePipelineAtomic(visualEditPipe, visualEditOut, ioErr)
+                     && zen::zrl::LoadPipelineBinary(visualEditOut, nativeOnlyRef.registry, reloadedEdit, ioErr)
+                     && reloadedEdit.Validate(diagnostic) && !(NormalizePipeline(reloadedEdit) == cppNorm),
+                 "Visual edit exported to separate .zenpipeline loads with native registry and reflects Skybox.visible=false");
+
+        std::filesystem::remove_all(assetDir, ec);
+    }
+
+    // 8. M7: Stock candidate referencing an external pass-defined authored feature fails safely against
+    //    the trusted native registry alone (unknown feature type), and valid stock composition recovers cleanly.
+    if (ok)
+    {
+        std::string flatText;
+        std::string authoredStockSrc;
+        ok = ok
+          && Expect(ReadTextFile(flatPath, flatText)
+                        && zen::zrl::test::BuildStockWithExternalAuthoredFeature(flatText, authoredStockSrc),
+                    "Built stock ZRL candidate with external authored feature");
+        if (ok)
+        {
+            const zen::zrl::CompileResult authoredRes =
+                compiler.Compile({"stock_with_authored.zrl", authoredStockSrc}, stockRegistry);
+            ok = ok
+              && Expect(authoredRes.Succeeded() && authoredRes.hasAuthoredFeatures && authoredRes.authoredFeatures.size() == 1u
+                            && authoredRes.authoredFeatures[0] == "ExternalStockOverlay",
+                        "Stock candidate with external authored pass feature compiles for generic Renderer");
+
+            // Trusted native registry alone MUST reject the unknown external pass-defined type.
+            zen::rc::RenderPipeline   trustedCandidate;
+            zen::rc::RenderDiagnostic trustedDiag;
+            ok = ok && Expect(zen::rc::CreateScenePipeline(trustedCandidate), "Created trusted native candidate");
+            if (ok)
+            {
+                trustedCandidate.steps        = authoredRes.candidate.steps;
+                trustedCandidate.subgraphs    = authoredRes.candidate.subgraphs;
+                trustedCandidate.results      = authoredRes.candidate.results;
+                trustedCandidate.capabilities = authoredRes.candidate.capabilities;
+                ok                            = ok
+                                             && Expect(!trustedCandidate.Validate(trustedDiag)
+                                                           && trustedDiag.message.find("Unknown feature 'ExternalStockOverlay'") != std::string::npos,
+                                                       "Trusted native stock registry rejects unknown external pass-defined feature safely");
+            }
+
+            // Valid recovery with stock composition.
+            const zen::zrl::CompileResult recoveryRes = compiler.CompileFile(flatPath, stockRegistry);
+            ok                                        = ok
+                                                     && Expect(recoveryRes.Succeeded() && NormalizePipeline(recoveryRes.candidate) == cppNorm,
+                                                               "Valid stock composition recovers cleanly after external authored feature rejection");
         }
     }
 

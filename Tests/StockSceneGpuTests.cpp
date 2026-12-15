@@ -1,3 +1,4 @@
+#include "StockExternalAuthoredFixture.h"
 #include "ZenRenderLang/Compiler.h"
 #include <ZenRender/Features/DeferredLightingRenderer.h>
 #include <ZenRender/Features/GI/VoxelGIRenderer.h>
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -1601,6 +1603,119 @@ bool TestActualRendererServerPolicyNegatives(RenderDevice&                device
                                                   && Expect(!server.ConfigureScenePipeline(noSkyRes.candidate, diag)
                                                                 && diag.message.find("Skybox") != std::string::npos,
                                                             "RendererServer rejects missing required writer Skybox");
+        }
+    }
+
+    // 8b. M7: External ZRL pass-defined authored feature MUST be rejected safely as an unknown feature type by
+    //     RendererServer::ConfigureScenePipeline while retaining the live stock pipeline (verified by rendering a frame
+    //     BEFORE any recovery), and then a valid .zenpipeline asset loaded via the native registry alone MUST install
+    //     and preview cleanly through the public editor preview path.
+    if (ok)
+    {
+        std::string authoredStockSrc;
+        ok = ok
+          && Expect(zen::zrl::test::BuildStockWithExternalAuthoredFeature(flatZrlText, authoredStockSrc),
+                    "Built stock ZRL candidate with external authored feature for GPU policy check");
+        if (ok)
+        {
+            const zen::zrl::CompileResult authoredRes =
+                compiler.Compile({"m7_stock_external_authored.zrl", authoredStockSrc}, stockRegistry);
+            ok = ok
+              && Expect(authoredRes.Succeeded() && authoredRes.hasAuthoredFeatures && authoredRes.authoredFeatures.size() == 1u
+                            && authoredRes.authoredFeatures[0] == "ExternalStockOverlay",
+                        "M7 external authored stock candidate compiles validly for generic Renderer")
+              && Expect(!server.ConfigureScenePipeline(authoredRes.candidate, diag)
+                            && diag.message.find("Unknown feature 'ExternalStockOverlay'") != std::string::npos,
+                        "M7 RendererServer::ConfigureScenePipeline rejects external authored pass feature as unknown type");
+        }
+
+        // Render a frame IMMEDIATELY after external authored rejection (before configuring recovery or preview)
+        // to prove the previously active pipeline survived rejection intact.
+        if (ok)
+        {
+            ok                                  = ok
+                                               && Expect(server.PrecacheSceneView(view),
+                                                         "M7 precached preserved live stock pipeline immediately after external authored rejection");
+            const RenderFrameResult retainedRes = server.DispatchRenderWorkloads(view, nullptr, true, nullptr, nullptr);
+            device.NextFrame();
+            device.WaitForPreviousFrames();
+            ok = ok
+              && Expect(retainedRes == RenderFrameResult::eSubmitted && !device.AreSubmissionsBlocked(),
+                        "M7 preserved live stock pipeline rendered cleanly BEFORE recovery after external authored rejection");
+        }
+
+        // Now exercise public editor preview path & valid recovery:
+        // Save (.zenpipeline) -> Load with fresh native registry alone -> Save byte parity -> ConfigureScenePipeline -> Render.
+        if (ok)
+        {
+            const std::filesystem::path assetDir = std::filesystem::path(ZRL_TEST_TMP_DIR) / "m7_stock_gpu_preview";
+            std::error_code             ec;
+            std::filesystem::remove_all(assetDir, ec);
+            std::filesystem::create_directories(assetDir, ec);
+
+            const std::string    assetPath1 = (assetDir / "StockPreview.zenpipeline").generic_string();
+            const std::string    assetPath2 = (assetDir / "StockPreview.resaved.zenpipeline").generic_string();
+            const std::string    editPath   = (assetDir / "StockPreview.sky_off.zenpipeline").generic_string();
+            zen::zrl::Diagnostic ioErr;
+            RenderPipeline       nativeOnly;
+            RenderPipeline       loadedAsset;
+            std::string          bytes1;
+            std::string          bytes2;
+
+            ok = Expect(CreateScenePipeline(nativeOnly), "M7 created fresh native registry for preview asset load")
+              && Expect(zen::zrl::SavePipelineAtomic(validFlatZrl, assetPath1, ioErr),
+                        "M7 exported valid stock ZRL composition to .zenpipeline asset")
+              && Expect(zen::zrl::LoadPipelineBinary(assetPath1, nativeOnly.registry, loadedAsset, ioErr),
+                        "M7 loaded .zenpipeline asset with native registry alone")
+              && Expect(zen::zrl::SavePipelineAtomic(loadedAsset, assetPath2, ioErr) && ReadTextFile(assetPath1, bytes1)
+                            && ReadTextFile(assetPath2, bytes2) && !bytes1.empty() && bytes1 == bytes2,
+                        "M7 stock .zenpipeline Save->Load->Save is byte-identical")
+              && Expect(server.ConfigureScenePipeline(loadedAsset, diag),
+                        "M7 public editor preview path ConfigureScenePipeline accepts reloaded native .zenpipeline asset");
+
+            if (ok)
+            {
+                RDGDebugSnapshot previewCapture;
+                ok = Expect(server.PrecacheSceneView(view), "M7 precached reloaded .zenpipeline preview");
+                const RenderFrameResult previewRes =
+                    server.DispatchRenderWorkloads(view, nullptr, true, nullptr, &previewCapture);
+                device.NextFrame();
+                device.WaitForPreviousFrames();
+                ok = ok
+                  && Expect(previewRes == RenderFrameResult::eSubmitted && !device.AreSubmissionsBlocked()
+                                && !previewCapture.passes.empty(),
+                            "M7 reloaded .zenpipeline preview renders cleanly with captured RDG passes");
+            }
+
+            // Visual edit exported to separate .zenpipeline asset (Skybox.visible = false) previews and recovers to validFlatZrl.
+            if (ok)
+            {
+                RenderPipeline skyOffAsset = loadedAsset;
+                for (RenderStep& step : skyOffAsset.steps)
+                {
+                    if (step.name == NameID("Skybox"))
+                    {
+                        step.parameters.push_back({NameID("visible"), false});
+                    }
+                }
+                RenderPipeline reloadedEdit;
+                ok = Expect(zen::zrl::SavePipelineAtomic(skyOffAsset, editPath, ioErr)
+                                && zen::zrl::LoadPipelineBinary(editPath, nativeOnly.registry, reloadedEdit, ioErr)
+                                && server.ConfigureScenePipeline(reloadedEdit, diag) && server.PrecacheSceneView(view),
+                            "M7 separate visual-edit .zenpipeline asset loads and previews via ConfigureScenePipeline");
+                if (ok)
+                {
+                    const RenderFrameResult editRes = server.DispatchRenderWorkloads(view, nullptr, true, nullptr, nullptr);
+                    device.NextFrame();
+                    device.WaitForPreviousFrames();
+                    ok = Expect(editRes == RenderFrameResult::eSubmitted && !device.AreSubmissionsBlocked(),
+                                "M7 separate visual-edit .zenpipeline renders cleanly")
+                      && Expect(server.ConfigureScenePipeline(validFlatZrl, diag),
+                                "M7 valid stock ZRL recovers cleanly after visual-edit preview");
+                }
+            }
+
+            std::filesystem::remove_all(assetDir, ec);
         }
     }
 

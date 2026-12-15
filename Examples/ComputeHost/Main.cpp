@@ -3,7 +3,10 @@
 #include <ZenRender/RDG/RDGDebugSnapshot.h>
 #include <ZenRender/Renderer/Renderer.h>
 #include <ZenRHI/RHICommandListExecutor.h>
+#include <cerrno>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -71,6 +74,24 @@ bool ParseUInt32Arg(std::string_view text, uint32_t& outVal)
     return ok;
 }
 
+bool ParseFloatArg(std::string_view text, float& outVal)
+{
+    bool ok = !text.empty();
+    if (ok)
+    {
+        std::string copy(text);
+        char*       endPtr = nullptr;
+        errno              = 0;
+        const float parsed = std::strtof(copy.c_str(), &endPtr);
+        ok                 = errno == 0 && endPtr == copy.c_str() + copy.size() && std::isfinite(parsed);
+        if (ok)
+        {
+            outVal = parsed;
+        }
+    }
+    return ok;
+}
+
 bool ParseArgs(int argc, char** argv, HostArgs& out)
 {
     bool ok = true;
@@ -127,6 +148,11 @@ bool ParseArgs(int argc, char** argv, HostArgs& out)
         {
             ++i;
             ok = ParseUInt32Arg(argv[i], out.texHeight) && out.texHeight > 0u;
+        }
+        else if (arg == "--float" && i + 1 < argc)
+        {
+            ++i;
+            ok = ParseFloatArg(argv[i], out.floatInput);
         }
         else if (arg == "--verify-pattern")
         {

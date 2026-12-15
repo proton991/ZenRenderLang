@@ -51,6 +51,12 @@ if(TARGET zrlc)
         ZRL_CLI_PATH="$<TARGET_FILE:zrlc>")
 endif()
 
+add_executable(ZenRenderLangReloadUnitTests ReloadUnitTests.cpp)
+target_link_libraries(ZenRenderLangReloadUnitTests PRIVATE ZenRenderLang::Compiler ZenRenderLangHostProfiles)
+target_compile_definitions(ZenRenderLangReloadUnitTests PRIVATE
+    ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
+
 if(MSVC)
     target_compile_options(ZenRenderLangSkeletonTests PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(ZenRenderLangFrontendTests PRIVATE /W4 /permissive- /utf-8)
@@ -58,6 +64,7 @@ if(MSVC)
     target_compile_options(ZenRenderLangAuthoredComputeTransferTests PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(ZenRenderLangAuthoredRasterTests PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(ZenRenderLangTemporalUnitTests PRIVATE /W4 /permissive- /utf-8)
+    target_compile_options(ZenRenderLangReloadUnitTests PRIVATE /W4 /permissive- /utf-8)
 else()
     target_compile_options(ZenRenderLangSkeletonTests PRIVATE -Wall -Wextra)
     target_compile_options(ZenRenderLangFrontendTests PRIVATE -Wall -Wextra)
@@ -65,6 +72,7 @@ else()
     target_compile_options(ZenRenderLangAuthoredComputeTransferTests PRIVATE -Wall -Wextra)
     target_compile_options(ZenRenderLangAuthoredRasterTests PRIVATE -Wall -Wextra)
     target_compile_options(ZenRenderLangTemporalUnitTests PRIVATE -Wall -Wextra)
+    target_compile_options(ZenRenderLangReloadUnitTests PRIVATE -Wall -Wextra)
 endif()
 
 add_test(NAME ZenRenderLangSkeletonTests COMMAND ZenRenderLangSkeletonTests)
@@ -84,6 +92,9 @@ set_tests_properties(ZenRenderLangAuthoredRasterTests PROPERTIES LABELS unit)
 
 add_test(NAME ZenRenderLangTemporalUnitTests COMMAND ZenRenderLangTemporalUnitTests)
 set_tests_properties(ZenRenderLangTemporalUnitTests PROPERTIES LABELS unit)
+
+add_test(NAME ZenRenderLangReloadUnitTests COMMAND ZenRenderLangReloadUnitTests)
+set_tests_properties(ZenRenderLangReloadUnitTests PROPERTIES LABELS unit)
 
 if(TARGET zrlc)
     add_test(NAME ZenRenderLangCliVersion COMMAND zrlc --version)

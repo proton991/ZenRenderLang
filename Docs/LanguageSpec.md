@@ -1,7 +1,8 @@
 # Zen Rendering Language (ZRL) v1 Specification
 
-**Status:** M0 design specification (for review before M1 parser implementation).
+**Status:** v1 language specification (implemented through M7).
 **Authoritative plan:** [Docs/ZenRenderLangPlan.md](ZenRenderLangPlan.md).
+**Usage & operations guide:** [Docs/UsageGuide.md](UsageGuide.md).
 
 ## 1. Design goals and scope
 
@@ -31,7 +32,7 @@ Out of scope for v1: embedded GPU shader source, arbitrary CPU scripting, reflec
   `import`, `as`, `pipeline`, `feature`, `input`, `output`, `setting`, `range`, `expose`, `requires`, `allow_culling`, `step`, `when`, `disabled`, `bypass`, `result`, `transient`, `history`, `version`, `next`, `pass`, `compute`, `transfer`, `raster`, `program`, `bind`, `dispatch`, `workgroup`, `copy_buffer`, `copy_texture`, `color_attachment`, `viewport`, `draw_fullscreen`, `never_cull`, `full_write`, `true`, `false`.
 - **Contextual keywords** (recognized only in their grammar-specific positions and otherwise valid as ordinary identifiers such as pin names like `target`, `format`, `size`, or `sampler`):
   - Built-in type names in `PortType` / `ScalarType`: `bool`, `uint32`, `float`, `name`, `image`, `texture`, `buffer`.
-  - Pass/resource field keys & qualifiers: `contents`, `format`, `extent`, `usage`, `size`, `invalid`, `slot`, `target`, `load`, `store`, `src_offset`, `dst_offset`, `prev`, `width`, `height`.
+  - Pass/resource field keys & qualifiers: `contents`, `format`, `extent`, `usage`, `size`, `invalid`, `slot`, `target`, `load`, `store`, `src_offset`, `dst_offset`, `prev`, `valid`, `width`, `height`.
   - Binding kinds in `BindStmt`: `sampled_texture`, `storage_image`, `storage_buffer`, `uniform_buffer`, `sampler`, `value`.
   - Built-in expression functions in `BuiltinCall`: `ceil_div`, `min`, `max`.
   - Mode/option enumerants in resource & attachment clauses: `preserve`, `undefined`, `unknown`, `host_written`, `clear`, `load`, `store`, `none`.
@@ -56,7 +57,8 @@ All budgets align with `zen::rc::RenderPipeline` and `RenderPipelineAsset.cpp`:
 | Max imported files per compile | 256 | Bounded import graph |
 | Max tokens per file | 262,144 | Bounded lexing |
 | Max identifier / name length | 4,096 bytes | `kMaxName` in `RenderPipelineAsset.cpp` |
-| Max nested subgraph depth | 32 | ZenRender subgraph expansion limit |
+| Max parse/import nesting depth (`maxNestingDepth`) | 32 | Bounded recursive parsing & imports |
+| Max nested subgraph depth (`maxSubgraphDepth`) | 32 | ZenRender subgraph expansion limit |
 | Max expanded native steps | 4,096 | ZenRender expanded step limit |
 | Max aggregate list entries / slots | 65,536 | `kMaxItems` in `RenderPipelineAsset.cpp` |
 | Max resource declarations per pass feature | 256 | Bounded pass IR |
@@ -211,7 +213,7 @@ AddExpr         = MulExpr { ( "+" | "-" ) MulExpr } ;
 MulExpr         = PrimaryExpr { ( "*" | "/" ) PrimaryExpr } ;
 PrimaryExpr     = Literal
                 | "setting" "." Ident
-                | Ident [ "." Ident ]          (* Frame scalar, res.width/height/size, .x/.y/.z/.w *)
+                | Ident [ "." Ident ]          (* Frame scalar, res.width/height/size, hist.valid, .x/.y/.z/.w *)
                 | BuiltinCall
                 | "(" Expr ")" ;
 BuiltinCall     = ( "ceil_div" | "min" | "max" ) "(" Expr "," Expr ")" ;
@@ -275,11 +277,12 @@ Built-in names match `RenderFeatureRegistry::HostName` / `HostType` in `ZenRende
 
 ## 6. Minimal agreed pass forms (v1)
 
-Before implementing pass compilation (M4–M6), v1 fixes the exact minimal pass forms:
+Shipped v1 pass forms cover three pass kinds:
 
 1. **Compute pass:** Single external program resolved via host services, named bindings (`storage_buffer`, `storage_image`, `sampled_texture`, `uniform_buffer`, `sampler`, `value`), optional explicit `full_write` only when coverage is guaranteed, checked direct `dispatch(gx, gy, gz)` with optional `workgroup(wx, wy, wz)` contract verified against shader reflection and device limits. Never silently rounds up an unguarded shader dispatch.
 2. **Transfer pass:** Checked `copy_buffer(src -> dst, src_offset, dst_offset, size)` and `copy_texture(src -> dst)` on explicit resource versions, validating matching usage flags, formats, extents and byte bounds before recording.
 3. **Full-screen raster pass:** Single external vertex+fragment program, explicit color attachment (`slot`, `target`, `load`, `store`, optional `full_write`), explicit `viewport(x, y, w, h)`, sampled texture + sampler bindings, and fixed `draw_fullscreen` (`encoder.Draw(3, 1, 0, 0)`, no depth attachment, cull disabled, dynamic viewport/scissor). Scene draw-list construction stays in native features.
+4. **Temporal history resources:** `history h: texture { format: ...; extent: ...; usage: [...]; invalid: <bool_expr>; };` exposes `h.prev` (previous valid texture), `h.next` (distinct next write target via `version v = next(h.next);`), and boolean `h.valid` (false on first frame, resize, camera cut, or incompatible reload). Standalone mode uses `RenderBuild::TrackHistory`; embedded mode uses host-managed submission callbacks (`HistoryExecutionMode::eHostManaged`).
 
 **Culling rule:** Opt into feature-level or pass-level `allow_culling` **only** when every observable effect is represented by transient resource writes and no external/imported host target or persistent history write can be skipped improperly. Features or passes that perform observable writes to imported host resources must omit `allow_culling`.
 
@@ -289,7 +292,7 @@ Every diagnostic produced by `zen::zrl::Compiler` carries:
 
 - **`phase`**: `Input`, `Lex`, `Parse`, `Import`, `Resolve`, `Lower`, `Validate`, `Emit`
 - **`severity`**: `Error`, `Warning`, `Note`
-- **`id`**: Stable string identifier (`ZRL0xxx` Input/Budget, `ZRL1xxx` Lex, `ZRL2xxx` Parse, `ZRL3xxx` Import/Resolve, `ZRL4xxx` Lower/Type/Setting, `ZRL5xxx` Pass/Expression/Resource, `ZRL6xxx` ZenRender Validate forwarding, `ZRL7xxx` Emit/CLI)
+- **`id`**: Stable string identifier (`ZRL0xxx` Input/Budget/Reload Snapshot, `ZRL1xxx` Lex, `ZRL2xxx` Parse, `ZRL3xxx` Import/Resolve, `ZRL4xxx` Lower/Type/Setting, `ZRL5xxx` Pass/Expression/Resource, `ZRL6xxx` ZenRender Validate forwarding, `ZRL7xxx` Emit/CLI)
 - **`location`**: File path, 1-based line, 1-based UTF-8 byte column, 0-based byte offset and byte length (`SourceSpan`)
 - **`featurePath`** and **`pin`**: Nested ZenRender instance path (e.g. `GI/PixelGather` or `Second`) and port/pass name when applicable
 - **`message`**: Actionable human-readable message
@@ -303,8 +306,7 @@ When a native `RenderPipeline::Validate` diagnostic has no unique pin-level sour
 | --- | --- |
 | `0` | Success (all requested checks/outputs completed with zero errors) |
 | `1` | Compilation, validation, contract or I/O error (diagnostics printed to `stderr`) |
-| `2` | Invalid CLI invocation / arguments |
-| `3` | Command recognized but not yet implemented in the current milestone (M0 scaffold) |
+| `2` | Invalid CLI invocation / arguments or unknown host profile |
 
 ## 8. Resource retention and stock scene protection
 

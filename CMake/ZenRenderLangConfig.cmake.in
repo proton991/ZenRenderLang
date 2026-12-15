@@ -2,10 +2,35 @@
 
 include(CMakeFindDependencyMacro)
 
+# Save this package's prefix before find_dependency() calls, because on CMake < 3.30
+# nested package configs re-run @PACKAGE_INIT@ and overwrite PACKAGE_PREFIX_DIR.
+set(_zrl_package_prefix "${PACKAGE_PREFIX_DIR}")
+
+set(ZenRenderLang_INCLUDE_DIR "${_zrl_package_prefix}/@CMAKE_INSTALL_INCLUDEDIR@")
+set(ZenRenderLang_DOCS_DIR "${_zrl_package_prefix}/@CMAKE_INSTALL_DOCDIR@")
+set(ZenRenderLang_EXAMPLES_DIR "${_zrl_package_prefix}/@CMAKE_INSTALL_DATADIR@/ZenRenderLang/examples")
+
 if(NOT TARGET ZenRender::Renderer)
     find_dependency(ZenRender @ZRL_ZEN_RELEASE@ CONFIG COMPONENTS Renderer)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/ZenRenderLangTargets.cmake")
+
+if(TARGET ZenRenderLang::Compiler)
+    set(ZenRenderLang_Compiler_FOUND TRUE)
+endif()
+
+set(_zrl_cli_path "${_zrl_package_prefix}/@CMAKE_INSTALL_BINDIR@/zrlc@CMAKE_EXECUTABLE_SUFFIX@")
+if(EXISTS "${_zrl_cli_path}")
+    set(ZenRenderLang_ZRLC_EXECUTABLE "${_zrl_cli_path}")
+    set(ZenRenderLang_CLI_FOUND TRUE)
+    if(NOT TARGET ZenRenderLang::zrlc)
+        add_executable(ZenRenderLang::zrlc IMPORTED)
+        set_target_properties(ZenRenderLang::zrlc PROPERTIES
+            IMPORTED_LOCATION "${_zrl_cli_path}")
+    endif()
+endif()
+unset(_zrl_cli_path)
+unset(_zrl_package_prefix)
 
 check_required_components(ZenRenderLang)

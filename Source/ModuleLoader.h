@@ -11,8 +11,9 @@ namespace zen::zrl::detail
 {
 struct LoadedProgram
 {
-    HeapVector<AstModule>   modules;
-    HeapVector<std::string> dependencies;
+    HeapVector<AstModule>              modules;
+    HeapVector<std::string>            dependencies;
+    HeapVector<SourceDependencyDigest> dependencyDigests;
 };
 
 LoadedProgram LoadProgram(const SourceInput&    rootInput,

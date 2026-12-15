@@ -1,0 +1,22 @@
+import "Effects/TransformEffect.zrl";
+
+pipeline ConsumerPipeline
+{
+    input seed:     ConsumerSeed;
+    input readback: ConsumerReadback;
+    input count:    uint32;
+
+    step Seed: ConsumerSeedBuffer
+    {
+        seed = seed;
+    }
+
+    step Transform: TransformAndReadback
+    {
+        source   = Seed.values;
+        readback = readback;
+        count    = count;
+    }
+
+    result Transform.outData;
+}

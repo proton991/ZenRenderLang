@@ -54,6 +54,11 @@ public:
             if (!rootCanonical.empty())
             {
                 program.dependencies.push_back(rootCanonical);
+                SourceDependencyDigest digest;
+                digest.canonicalPath = rootCanonical;
+                digest.contentHash   = HashSourceBytes(rootInput.text);
+                digest.byteLength    = rootInput.text.size();
+                program.dependencyDigests.push_back(std::move(digest));
             }
 
             const HeapVector<Token> rootTokens = LexSource(rootCanonical, rootInput.text, limits, m_sink);
@@ -206,6 +211,13 @@ private:
             ++m_importedFileCount;
             m_totalBytes += resolved.text.size();
             program.dependencies.push_back(resolved.canonicalPath);
+            {
+                SourceDependencyDigest digest;
+                digest.canonicalPath = resolved.canonicalPath;
+                digest.contentHash   = HashSourceBytes(resolved.text);
+                digest.byteLength    = resolved.text.size();
+                program.dependencyDigests.push_back(std::move(digest));
+            }
 
             const std::string canonicalPath = resolved.canonicalPath;
             const size_t      newIndex      = program.modules.size();

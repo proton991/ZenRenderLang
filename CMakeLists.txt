@@ -91,7 +91,8 @@ add_library(ZenRenderLangCompiler STATIC
     Source/AuthoredFeature.cpp
     Source/PipelineLowerer.cpp
     Source/PipelineExport.cpp
-    Source/Compiler.cpp)
+    Source/Compiler.cpp
+    Source/Reload.cpp)
 add_library(ZenRenderLang::Compiler ALIAS ZenRenderLangCompiler)
 set_target_properties(ZenRenderLangCompiler PROPERTIES
     EXPORT_NAME Compiler
@@ -133,9 +134,18 @@ if(ZRL_INSTALL)
     set(zrl_package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/ZenRenderLang")
     install(TARGETS ZenRenderLangCompiler EXPORT ZenRenderLangTargets)
     if(TARGET zrlc)
-        install(TARGETS zrlc EXPORT ZenRenderLangTargets RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+        install(TARGETS zrlc RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     endif()
     install(DIRECTORY Include/ZenRenderLang DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+    install(FILES
+        README.md
+        Docs/LanguageSpec.md
+        Docs/UsageGuide.md
+        DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+    install(DIRECTORY Examples/
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/ZenRenderLang/examples"
+        PATTERN "build" EXCLUDE
+        PATTERN "build/*" EXCLUDE)
     install(EXPORT ZenRenderLangTargets
         NAMESPACE ZenRenderLang::
         DESTINATION "${zrl_package_dir}")

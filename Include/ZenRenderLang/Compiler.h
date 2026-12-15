@@ -25,6 +25,16 @@ struct SourceInput
     std::string text;
 };
 
+struct SourceDependencyDigest
+{
+    std::string canonicalPath;
+    uint64_t    contentHash{0u};
+    size_t      byteLength{0u};
+};
+
+// Deterministic 64-bit FNV-1a content hash for bounded source bytes.
+uint64_t HashSourceBytes(std::string_view bytes);
+
 struct CompileOptions
 {
     std::string             entryPipeline;
@@ -37,17 +47,18 @@ struct CompileOptions
 
 struct CompileResult
 {
-    CompileStatus           status{CompileStatus::eFailed};
-    bool                    syntaxOnly{false};
-    bool                    diagnosticsTruncated{false};
-    bool                    hasAuthoredFeatures{false};
-    std::string             entryPipelineName;
-    rc::RenderPipeline      candidate;
-    HeapVector<Diagnostic>  diagnostics;
-    HeapVector<std::string> dependencies;
-    HeapVector<std::string> authoredFeatures;
-    HeapVector<std::string> requiredPrograms;
-    HeapVector<std::string> deferredChecks;
+    CompileStatus                      status{CompileStatus::eFailed};
+    bool                               syntaxOnly{false};
+    bool                               diagnosticsTruncated{false};
+    bool                               hasAuthoredFeatures{false};
+    std::string                        entryPipelineName;
+    rc::RenderPipeline                 candidate;
+    HeapVector<Diagnostic>             diagnostics;
+    HeapVector<std::string>            dependencies;
+    HeapVector<SourceDependencyDigest> dependencyDigests;
+    HeapVector<std::string>            authoredFeatures;
+    HeapVector<std::string>            requiredPrograms;
+    HeapVector<std::string>            deferredChecks;
 
     bool Succeeded() const
     {

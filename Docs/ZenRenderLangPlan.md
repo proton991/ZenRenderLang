@@ -193,10 +193,10 @@ Execute in order. Each milestone is a reviewable change. Commit or otherwise ide
 
 ### M7 · Reload, editor interoperability and packaging
 
-- [ ] Track root and imported source dependencies, host contract changes and program revisions. Compile candidates independently, discard stale results and install only the newest valid revision between frames. Keep file watching in host tooling. Test partial writes and edits to imported files.
-- [ ] Export the stock graph, load and save it through the existing graph asset path, then compare normalized semantics. Exercise editor preview when available. Keep layout metadata separate. Treat `.zrl` as the source of truth and export visual edits to a separate asset until source-preserving editing is designed.
-- [ ] Verify that a stock scene candidate referencing an unknown pass-defined type fails safely. Document how an application supplies their factories with the generic Renderer. No production editor changes or weakening of the trusted registry are necessary for v1.
-- [ ] Install the public CMake package, headers, CLI and examples. Build a clean out-of-tree consumer against installed dependencies. Include a usage guide, language reference, API ownership notes, diagnostics guide, shader setup, limitations and migration example.
+- [x] Track root and imported source dependencies, host contract changes and program revisions. Compile candidates independently, discard stale results and install only the newest valid revision between frames. Keep file watching in host tooling. Test partial writes and edits to imported files.
+- [x] Export the stock graph, load and save it through the existing graph asset path, then compare normalized semantics. Exercise editor preview when available. Keep layout metadata separate. Treat `.zrl` as the source of truth and export visual edits to a separate asset until source-preserving editing is designed.
+- [x] Verify that a stock scene candidate referencing an unknown pass-defined type fails safely. Document how an application supplies their factories with the generic Renderer. No production editor changes or weakening of the trusted registry are necessary for v1.
+- [x] Install the public CMake package, headers, CLI and examples. Build a clean out-of-tree consumer against installed dependencies. Include a usage guide, language reference, API ownership notes, diagnostics guide, shader setup, limitations and migration example.
 
 **Review gate** — Run the installed client outside both source trees. Break an imported feature, recover it, change a program contract and reload. Verify no stale result replaces a newer one. A composition-only asset must load with the native registry alone.
 

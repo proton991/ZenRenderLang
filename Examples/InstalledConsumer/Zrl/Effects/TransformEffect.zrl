@@ -1,0 +1,40 @@
+feature TransformAndReadback
+{
+    input  source:   buffer;
+    input  readback: ConsumerReadback;
+    input  count:    uint32;
+    output outData:  buffer;
+
+    setting addOffset: uint32 = 7 range 0 .. 10000;
+
+    transient transformed: buffer
+    {
+        size:  count * 4;
+        usage: [StorageBuffer, TransferSrcBuffer];
+    };
+
+    import dst = buffer(readback, contents: undefined);
+
+    version transformedWritten = next(transformed);
+    version dstWritten         = next(dst);
+
+    pass RunTransform: compute
+    {
+        program: "ConsumerTransform";
+        bind storage_buffer("InputValues")  = source;
+        bind storage_buffer("OutputValues") = transformedWritten full_write;
+        bind value("Params")                = count;
+        bind value("OffsetParams")          = setting.addOffset;
+        dispatch(ceil_div(count, 64), 1, 1) workgroup(64, 1, 1);
+    }
+
+    pass CopyReadback: transfer
+    {
+        copy_buffer(transformedWritten -> dstWritten,
+                    src_offset: 0,
+                    dst_offset: 0,
+                    size:       count * 4);
+    }
+
+    output outData = dstWritten;
+}
