@@ -21,6 +21,7 @@ bool TestVersionAndLimits()
                  && Expect(zen::zrl::kSourceExtension == ".zrl", "Source extension is .zrl")
                  && Expect(limits.maxFileBytes == zen::rc::RenderPipeline::kMaxAssetBytes,
                            "Max file bytes matches RenderPipeline::kMaxAssetBytes")
+                 && Expect(limits.maxNestingDepth == 32u, "Max nesting depth is 32")
                  && Expect(limits.maxSubgraphDepth == 32u, "Max subgraph nesting depth is 32")
                  && Expect(limits.maxExpandedSteps == 4096u, "Max expanded steps is 4096")
                  && Expect(limits.maxSlots == 65536u, "Max slots is 65536")
@@ -45,41 +46,44 @@ bool TestBuiltinPortTypesMatchRegistry()
     return ok;
 }
 
-bool TestM0StubAndBudgetDiagnostics()
+bool TestSyntaxOnlyAndCompileBoundary()
 {
     zen::zrl::Compiler    compiler;
     zen::zrl::SourceInput sample;
-    sample.path                        = "Examples/Spec/01_gate_with_bypass.zrl";
-    sample.text                        = "pipeline Empty {}";
+    sample.path                           = "empty_pipeline.zrl";
+    sample.text                           = "pipeline Empty {}";
 
-    const zen::zrl::CompileResult stub = compiler.CheckSyntaxOnly(sample);
-    bool ok = Expect(stub.status == zen::zrl::CompileStatus::eNotImplemented, "M0 CheckSyntaxOnly reports eNotImplemented")
-           && Expect(!stub.Succeeded(), "M0 CheckSyntaxOnly does not report Succeeded")
-           && Expect(stub.diagnostics.size() == 1u, "M0 CheckSyntaxOnly emits one diagnostic")
-           && Expect(stub.candidate.steps.empty(), "Failed compile leaves candidate empty");
-
-    if (ok)
-    {
-        const std::string formatted = zen::zrl::FormatDiagnostic(stub.diagnostics[0]);
-        ok = Expect(formatted.find("ZRL0001/parse") != std::string::npos, "Formatted diagnostic includes ID and phase");
-    }
+    const zen::zrl::CompileResult checked = compiler.CheckSyntaxOnly(sample);
+    bool ok                               = Expect(checked.Succeeded(), "CheckSyntaxOnly accepts valid empty pipeline")
+                                         && Expect(checked.syntaxOnly, "CheckSyntaxOnly marks result as syntax-only")
+                                         && Expect(checked.diagnostics.empty(), "Valid pipeline produces zero diagnostics")
+                                         && Expect(checked.candidate.steps.empty(), "Syntax-only check leaves RenderPipeline candidate empty");
 
     zen::zrl::CompileOptions tightOptions;
     tightOptions.limits.maxFileBytes        = 4u;
     const zen::zrl::CompileResult oversized = compiler.CheckSyntaxOnly(sample, tightOptions);
-    ok = ok && Expect(oversized.status == zen::zrl::CompileStatus::eFailed, "Oversized input fails before parsing")
+    ok = ok && Expect(oversized.status == zen::zrl::CompileStatus::eFailed, "Oversized input fails before lexing")
       && Expect(oversized.diagnostics.size() == 1u && oversized.diagnostics[0].id == "ZRL0002",
                 "Oversized input emits ZRL0002");
 
     zen::rc::RenderFeatureRegistry emptyRegistry;
     const zen::zrl::CompileResult  compiled = compiler.Compile(sample, emptyRegistry);
-    ok = ok && Expect(compiled.status == zen::zrl::CompileStatus::eNotImplemented, "M0 Compile reports eNotImplemented");
+    ok                                      = ok
+                                           && Expect(compiled.status == zen::zrl::CompileStatus::eNotImplemented,
+                                                     "Full Compile still reports eNotImplemented in M1 before M2 lowering");
+
+    zen::zrl::CompileOptions syntaxOpt;
+    syntaxOpt.syntaxOnly                         = true;
+    const zen::zrl::CompileResult compiledSyntax = compiler.Compile(sample, emptyRegistry, {}, syntaxOpt);
+    ok                                           = ok
+                                                && Expect(compiledSyntax.Succeeded() && compiledSyntax.syntaxOnly,
+                                                          "Compile with syntaxOnly=true delegates cleanly to CheckSyntaxOnly");
     return ok;
 }
 } // namespace
 
 int main()
 {
-    const bool passed = TestVersionAndLimits() && TestBuiltinPortTypesMatchRegistry() && TestM0StubAndBudgetDiagnostics();
+    const bool passed = TestVersionAndLimits() && TestBuiltinPortTypesMatchRegistry() && TestSyntaxOnlyAndCompileBoundary();
     return passed ? 0 : 1;
 }

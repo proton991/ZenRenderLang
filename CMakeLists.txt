@@ -67,6 +67,12 @@ endif()
 # Primary compiler library: strictly CPU-only, depends only on ZenRender::Renderer.
 add_library(ZenRenderLangCompiler STATIC
     Source/Diagnostics.cpp
+    Source/DiagnosticSink.cpp
+    Source/SourceResolver.cpp
+    Source/Lexer.cpp
+    Source/Parser.cpp
+    Source/ModuleLoader.cpp
+    Source/SyntaxChecker.cpp
     Source/Compiler.cpp)
 add_library(ZenRenderLang::Compiler ALIAS ZenRenderLangCompiler)
 set_target_properties(ZenRenderLangCompiler PROPERTIES
@@ -82,7 +88,7 @@ target_include_directories(ZenRenderLangCompiler
 target_link_libraries(ZenRenderLangCompiler PUBLIC ZenRender::Renderer)
 
 if(MSVC)
-    target_compile_options(ZenRenderLangCompiler PRIVATE /W4 /permissive-)
+    target_compile_options(ZenRenderLangCompiler PRIVATE /W4 /permissive- /utf-8)
 else()
     target_compile_options(ZenRenderLangCompiler PRIVATE -Wall -Wextra)
 endif()

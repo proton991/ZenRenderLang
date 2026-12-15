@@ -75,3 +75,9 @@ ctest --test-dir build/full -C Release -L unit --output-on-failure --no-tests=er
 Baseline empty repository. Reviewed tree 1e72b579b4824d25976559505f34cc884829a04d.
 
 Clean MSVC Release builds (Visual Studio build/review0, Ninja build/cpu and build/full), 4/4 minimal unit cases in Release and Debug, 5/5 validation unit cases. dumpbin /dependents found only system and C++ runtime libraries. An attempted check failed explicitly with exit 3 at the M0 stub. Evidence in .review/m0-test.log, m0-debug.log, cpu-test.log, full-test.log, m0b.jsonl and m0c.jsonl. The first documentation repair session stalled and was replaced. Reviewed fixes removed a dangling GI example pipeline, constrained the unguarded dispatch and defined contextual names and import rules. Approved direct compute, checked copies and one full-screen color attachment. The existing ZenEngine Docs/ZenRenderGIRefinementPlan.md changed independently at 13:50, yielding main repository diff hash bad5d2ba30dcce9605e9b684070d6dfdf3cdb57c. No sibling files edited by this project.
+
+## M1 · Accepted
+
+Baseline 69420c4. Reviewed tree 0f710063c0dc16dfdc1f676892a22b3d16fc8efc.
+
+Reviewed lexer, recursive descent, AST ownership, loader, name resolution and CLI diagnostics. An independent CRLF/BOM import with a multibyte comment failed at 3:22 and 4:17 twice, then passed when repaired. MSVC AddressSanitizer Release 9/9 tests plus 128 invalid byte streams, malformed UTF-8, size, cycle, traversal and truncation checks passed. Full Release 10/10. Evidence .review/m1.jsonl, m1pre-test.log, m1final-test.log, frontend.py and m1-asan-probes.log. Run python .review/frontend.py build/asan/Tools/Release/zrlc.exe --syntax-only. No output requested in this mode. Atomic replacement testing follows with M2. Use -I for access to sibling modules outside a nested declaring directory.

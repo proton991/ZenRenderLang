@@ -69,6 +69,27 @@ std::string FormatDiagnostic(const Diagnostic& diagnostic)
     }
 
     output.append(diagnostic.message);
+    for (const DiagnosticNote& note : diagnostic.notes)
+    {
+        output.push_back('\n');
+        output.append("  note: ");
+        if (!note.location.file.empty())
+        {
+            output.append(note.location.file);
+            if (note.location.line > 0u)
+            {
+                output.push_back(':');
+                output.append(std::to_string(note.location.line));
+                if (note.location.column > 0u)
+                {
+                    output.push_back(':');
+                    output.append(std::to_string(note.location.column));
+                }
+            }
+            output.append(": ");
+        }
+        output.append(note.message);
+    }
     return output;
 }
 } // namespace zen::zrl

@@ -143,8 +143,8 @@ Execute in order. Each milestone is a reviewable change. Commit or otherwise ide
 
 ### M1 · Parse source and diagnose mistakes
 
-- [ ] Implement bounded input, tokens, locations, imports, declarations, named connections, settings, results and error recovery. Add the first `zrlc check` mode, explicitly identifying syntax-only validation.
-- [ ] Test comments, CRLF, UTF-8, duplicate symbols, ambiguous imports, missing files, excessive nesting, malformed literals, cycles and multiple useful diagnostics. Include memory-backed sources and Windows paths.
+- [x] Implement bounded input, tokens, locations, imports, declarations, named connections, settings, results and error recovery. Add the first `zrlc check` mode, explicitly identifying syntax-only validation.
+- [x] Test comments, CRLF, UTF-8, duplicate symbols, ambiguous imports, missing files, excessive nesting, malformed literals, cycles and multiple useful diagnostics. Include memory-backed sources and Windows paths.
 
 **Review gate** — The manager supplies a malformed imported file. Verify the precise line and column, deterministic failure, no output replacement and clean recovery on the next invocation.
 

@@ -61,6 +61,7 @@ struct CompileLimits
     uint32_t maxImportedFiles{256u};
     uint32_t maxTokensPerFile{262144u};
     size_t   maxIdentifierBytes{4096u};
+    uint32_t maxNestingDepth{32u};
     uint32_t maxSubgraphDepth{32u};
     uint32_t maxExpandedSteps{4096u};
     uint32_t maxSlots{65536u};

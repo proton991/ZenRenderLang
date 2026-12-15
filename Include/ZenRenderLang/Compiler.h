@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ZenRenderLang/Diagnostics.h"
+#include "ZenRenderLang/SourceResolver.h"
 #include "ZenRenderLang/Version.h"
 #include "ZenRender/Renderer/RenderPipeline.h"
 #include <span>
@@ -27,12 +28,15 @@ struct CompileOptions
     std::string             entryPipeline;
     HeapVector<std::string> importRoots;
     CompileLimits           limits;
+    const SourceResolver*   resolver{nullptr};
     bool                    syntaxOnly{false};
 };
 
 struct CompileResult
 {
     CompileStatus           status{CompileStatus::eFailed};
+    bool                    syntaxOnly{false};
+    bool                    diagnosticsTruncated{false};
     rc::RenderPipeline      candidate;
     HeapVector<Diagnostic>  diagnostics;
     HeapVector<std::string> dependencies;
@@ -44,7 +48,7 @@ struct CompileResult
 };
 
 // CPU-only compiler interface linking solely against ZenRender::Renderer.
-// M0 defines the public package contract; parsing and lowering arrive in M1-M4.
+// M1 provides bounded lexing, parsing, import resolution, syntax/name checking and diagnostics.
 class Compiler
 {
 public:
@@ -53,6 +57,7 @@ public:
     static bool                              IsBuiltinPortType(std::string_view typeName);
 
     CompileResult CheckSyntaxOnly(const SourceInput& input, const CompileOptions& options = {}) const;
+    CompileResult CheckSyntaxOnlyFile(std::string_view filePath, const CompileOptions& options = {}) const;
     CompileResult Compile(const SourceInput&               input,
                           const rc::RenderFeatureRegistry& hostRegistry,
                           std::span<const NameID>          availableCapabilities = {},
