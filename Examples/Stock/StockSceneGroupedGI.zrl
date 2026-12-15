@@ -1,0 +1,150 @@
+// ZenRender stock scene pipeline with the four screen-probe GI stages factored
+// into an imported reusable subgraph (GI::ScreenProbeGI).
+// Expands to all 18 native scene feature instances (14 root + 4 under GI/*),
+// preserving all ten host inputs, Skybox gate/bypasses, and Presentation.color.
+
+import "ScreenProbeGI.zrl" as GI;
+
+pipeline StockSceneGroupedGI
+{
+    input selection:       SceneSelection;
+    input view:            RenderView;
+    input presentation:    ScenePresentation;
+    input skybox:          SkyboxRenderer;
+    input lighting:        LightingResources;
+    input shadowResources: ShadowResources;
+    input gi:              GIResources;
+    input voxelizer:       VoxelizerBase;
+    input description:     DebugOutputDescription;
+    input drawSkybox:      bool;
+
+    step Workspace: Workspace
+    {
+        selection    = selection;
+        view         = view;
+        presentation = presentation;
+    }
+
+    step Visibility: Visibility
+    {
+        selection       = selection;
+        gi              = gi;
+        shadowResources = shadowResources;
+    }
+
+    step Skybox: Skybox when drawSkybox
+    {
+        selection = selection;
+        skybox    = skybox;
+        view      = view;
+        color     = Workspace.color;
+
+        bypass
+        {
+            color      = Workspace.color;
+            skyVisible = drawSkybox;
+        }
+    }
+
+    step SceneCulling: SceneCulling
+    {
+        selection  = selection;
+        lighting   = lighting;
+        view       = view;
+        visibility = Visibility.visibility;
+    }
+
+    step GBuffer: GBuffer
+    {
+        selection = selection;
+        lighting  = lighting;
+        view      = view;
+        draws     = SceneCulling.draws;
+    }
+
+    step Voxelization: Voxelization
+    {
+        voxelizer  = voxelizer;
+        visibility = Visibility.visibility;
+        surfaces   = GBuffer.surfaces;
+    }
+
+    step Shadows: Shadows
+    {
+        selection       = selection;
+        shadowResources = shadowResources;
+        visibility      = Visibility.visibility;
+        voxelGI         = Voxelization.voxelGI;
+    }
+
+    step VoxelRadiance: VoxelRadiance
+    {
+        voxelGI = Voxelization.voxelGI;
+        shadows = Shadows.shadows;
+    }
+
+    step WorldRadianceCache: WorldRadianceCache
+    {
+        gi       = gi;
+        lighting = lighting;
+        view     = view;
+        surfaces = GBuffer.surfaces;
+        radiance = VoxelRadiance.radiance;
+    }
+
+    step GI: GI::ScreenProbeGI
+    {
+        gather = WorldRadianceCache.gather;
+    }
+
+    step Lighting: Lighting
+    {
+        selection  = selection;
+        lighting   = lighting;
+        view       = view;
+        surfaces   = GBuffer.surfaces;
+        sources    = GI.sources;
+        color      = Skybox.color;
+        skyVisible = Skybox.skyVisible;
+    }
+
+    step Forward: Forward
+    {
+        selection = selection;
+        lighting  = lighting;
+        view      = view;
+        surfaces  = GBuffer.surfaces;
+        path      = Lighting.path;
+    }
+
+    step ToneMapping: ToneMapping
+    {
+        selection    = selection;
+        lighting     = lighting;
+        view         = view;
+        sources      = GI.sources;
+        forwardColor = Forward.forwardColor;
+        color        = Lighting.color;
+    }
+
+    step Debug: Debug
+    {
+        selection   = selection;
+        view        = view;
+        lighting    = lighting;
+        surfaces    = GBuffer.surfaces;
+        sources     = GI.sources;
+        voxelizer   = voxelizer;
+        shadows     = Shadows.shadows;
+        description = description;
+        color       = ToneMapping.color;
+    }
+
+    step Presentation: Presentation
+    {
+        presentation = presentation;
+        color        = Debug.color;
+    }
+
+    result Presentation.color;
+}

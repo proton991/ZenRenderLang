@@ -80,6 +80,9 @@ endif()
 if(ZRL_BUILD_STOCK_PROFILE)
     add_executable(ZenRenderLangStockProfileTests StockProfileCheckTests.cpp)
     target_link_libraries(ZenRenderLangStockProfileTests PRIVATE ZenRenderLang::Compiler ZenRender::RenderCore)
+    target_compile_definitions(ZenRenderLangStockProfileTests PRIVATE
+        ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+        ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
     if(MSVC)
         target_compile_options(ZenRenderLangStockProfileTests PRIVATE /W4 /permissive- /utf-8)
     else()
@@ -87,6 +90,26 @@ if(ZRL_BUILD_STOCK_PROFILE)
     endif()
     add_test(NAME ZenRenderLangStockProfileTests COMMAND ZenRenderLangStockProfileTests)
     set_tests_properties(ZenRenderLangStockProfileTests PROPERTIES LABELS unit)
+
+    if(TARGET zrlc)
+        add_test(NAME ZenRenderLangCliCheckStockFlat
+            COMMAND zrlc check --profile stock "${CMAKE_SOURCE_DIR}/Examples/Stock/StockScene.zrl")
+        set_tests_properties(ZenRenderLangCliCheckStockFlat PROPERTIES
+            LABELS unit
+            PASS_REGULAR_EXPRESSION "full check passed for pipeline 'StockScene' with profile 'stock'")
+
+        add_test(NAME ZenRenderLangCliCheckStockGroupedGI
+            COMMAND zrlc check --profile stock "${CMAKE_SOURCE_DIR}/Examples/Stock/StockSceneGroupedGI.zrl")
+        set_tests_properties(ZenRenderLangCliCheckStockGroupedGI PROPERTIES
+            LABELS unit
+            PASS_REGULAR_EXPRESSION "full check passed for pipeline 'StockSceneGroupedGI' with profile 'stock'")
+
+        add_test(NAME ZenRenderLangCliInspectStockGroupedGI
+            COMMAND zrlc inspect --profile stock "${CMAKE_SOURCE_DIR}/Examples/Stock/StockSceneGroupedGI.zrl")
+        set_tests_properties(ZenRenderLangCliInspectStockGroupedGI PROPERTIES
+            LABELS unit
+            PASS_REGULAR_EXPRESSION "Subgraphs \\(1\\):")
+    endif()
 endif()
 
 if(ZRL_BUILD_GPU_TESTS)
@@ -111,4 +134,29 @@ if(ZRL_BUILD_GPU_TESTS)
             set_tests_properties("${test_name}" PROPERTIES LABELS gpu RUN_SERIAL TRUE)
         endforeach()
     endforeach()
+
+    if(ZRL_BUILD_STOCK_PROFILE)
+        add_executable(ZenRenderLangStockSceneGpuTests StockSceneGpuTests.cpp)
+        target_link_libraries(ZenRenderLangStockSceneGpuTests PRIVATE ZenRenderLang::Compiler ZenRender::RenderCore ZenRHI::Vulkan)
+        set(zrl_stock_shaders "${CMAKE_CURRENT_BINARY_DIR}/SpvShaders")
+        zen_render_compile_shaders(ZenRenderLangStockShaders "${zrl_stock_shaders}")
+        add_dependencies(ZenRenderLangStockSceneGpuTests ZenRenderLangStockShaders)
+        target_compile_definitions(ZenRenderLangStockSceneGpuTests PRIVATE
+            ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+            ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp"
+            ZRL_STOCK_SHADER_DIR="${zrl_stock_shaders}")
+        if(MSVC)
+            target_compile_options(ZenRenderLangStockSceneGpuTests PRIVATE /W4 /permissive- /utf-8)
+        else()
+            target_compile_options(ZenRenderLangStockSceneGpuTests PRIVATE -Wall -Wextra)
+        endif()
+
+        foreach(exec_mode IN ITEMS inline threaded)
+            foreach(async_mode IN ITEMS off on)
+                set(test_name "ZenRenderLangStockSceneGpu.${exec_mode}.async_${async_mode}")
+                add_test(NAME "${test_name}" COMMAND ZenRenderLangStockSceneGpuTests "--${exec_mode}" --async "${async_mode}")
+                set_tests_properties("${test_name}" PROPERTIES LABELS gpu RUN_SERIAL TRUE)
+            endforeach()
+        endforeach()
+    endif()
 endif()

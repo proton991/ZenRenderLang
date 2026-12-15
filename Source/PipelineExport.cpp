@@ -53,7 +53,12 @@ std::string FormatRenderSource(const rc::RenderSource& source)
 std::string FormatParameterValue(const rc::RenderParameter& param)
 {
     std::string text;
-    if (const bool* b = std::get_if<bool>(&param.value))
+    if (!param.exposed.IsNone())
+    {
+        text = "expose ";
+        text.append(param.exposed.CStr());
+    }
+    else if (const bool* b = std::get_if<bool>(&param.value))
     {
         text = *b ? "true" : "false";
     }
@@ -419,6 +424,41 @@ std::string FormatPipelineInspection(const rc::RenderPipeline&    pipeline,
         for (const NameID cap : pipeline.capabilities)
         {
             out << "  - " << cap.CStr() << "\n";
+        }
+    }
+
+    out << "Subgraphs (" << pipeline.subgraphs.size() << "):\n";
+    if (pipeline.subgraphs.empty())
+    {
+        out << "  (none)\n";
+    }
+    else
+    {
+        for (const rc::RenderSubgraph& sub : pipeline.subgraphs)
+        {
+            out << "  - " << sub.name.CStr() << " (" << sub.inputs.size() << " inputs, " << sub.outputs.size() << " outputs, "
+                << sub.steps.size() << " steps, " << sub.defaults.size() << " defaults)\n";
+            for (const rc::RenderStep& step : sub.steps)
+            {
+                out << "      step " << step.name.CStr() << ": " << step.type.CStr();
+                if (step.disabled)
+                {
+                    out << " [disabled]";
+                }
+                else if (!step.enabledBy.IsNone())
+                {
+                    out << " [when " << step.enabledBy.CStr() << "]";
+                }
+                out << "\n";
+                for (const rc::RenderParameter& param : step.parameters)
+                {
+                    out << "        setting " << param.name.CStr() << " = " << FormatParameterValue(param) << "\n";
+                }
+            }
+            for (const rc::RenderConnection& res : sub.results)
+            {
+                out << "      result " << res.name.CStr() << " <- " << FormatRenderSource(res.source) << "\n";
+            }
         }
     }
 

@@ -9,42 +9,6 @@ namespace zen::zrl::detail
 {
 namespace
 {
-struct FeatureRef
-{
-    size_t moduleIndex{static_cast<size_t>(-1)};
-    size_t featureIndex{static_cast<size_t>(-1)};
-
-    bool IsValid() const
-    {
-        return moduleIndex != static_cast<size_t>(-1) && featureIndex != static_cast<size_t>(-1);
-    }
-
-    bool operator==(const FeatureRef& other) const
-    {
-        return moduleIndex == other.moduleIndex && featureIndex == other.featureIndex;
-    }
-};
-
-struct UnqualifiedEntry
-{
-    std::string            name;
-    HeapVector<FeatureRef> targets;
-};
-
-struct AliasEntry
-{
-    std::string alias;
-    size_t      importIndex{0u};
-    size_t      targetModuleIndex{static_cast<size_t>(-1)};
-    SourceSpan  span;
-};
-
-struct ModuleScope
-{
-    HeapVector<UnqualifiedEntry> unqualifiedFeatures;
-    HeapVector<AliasEntry>       aliases;
-};
-
 struct PortLookupView
 {
     const HeapVector<AstPortDecl>*    inputs{nullptr};
@@ -165,7 +129,7 @@ public:
         m_program(program), m_options(options), m_sink(sink)
     {}
 
-    void Run()
+    void Run(ProgramResolution* outResolution)
     {
         BuildModuleScopes();
         CheckEntryPipelineSelection();
@@ -179,6 +143,11 @@ public:
         {
             CheckSubgraphRecursionAndBudgets();
         }
+
+        if (outResolution != nullptr)
+        {
+            outResolution->scopes = std::move(m_scopes);
+        }
     }
 
 private:
@@ -190,7 +159,7 @@ private:
     void AddUnqualifiedCandidate(ModuleScope& scope, std::string_view name, const FeatureRef& ref)
     {
         bool foundEntry = false;
-        for (UnqualifiedEntry& entry : scope.unqualifiedFeatures)
+        for (UnqualifiedFeatureEntry& entry : scope.unqualifiedFeatures)
         {
             if (entry.name == name)
             {
@@ -213,17 +182,17 @@ private:
         }
         if (!foundEntry)
         {
-            UnqualifiedEntry entry;
+            UnqualifiedFeatureEntry entry;
             entry.name = std::string(name);
             entry.targets.push_back(ref);
             scope.unqualifiedFeatures.push_back(std::move(entry));
         }
     }
 
-    const UnqualifiedEntry* FindUnqualified(size_t moduleIndex, std::string_view name) const
+    const UnqualifiedFeatureEntry* FindUnqualified(size_t moduleIndex, std::string_view name) const
     {
-        const UnqualifiedEntry* found = nullptr;
-        for (const UnqualifiedEntry& entry : m_scopes[moduleIndex].unqualifiedFeatures)
+        const UnqualifiedFeatureEntry* found = nullptr;
+        for (const UnqualifiedFeatureEntry& entry : m_scopes[moduleIndex].unqualifiedFeatures)
         {
             if (entry.name == name)
             {
@@ -234,10 +203,10 @@ private:
         return found;
     }
 
-    const AliasEntry* FindAlias(size_t moduleIndex, std::string_view alias) const
+    const ImportAliasEntry* FindAlias(size_t moduleIndex, std::string_view alias) const
     {
-        const AliasEntry* found = nullptr;
-        for (const AliasEntry& entry : m_scopes[moduleIndex].aliases)
+        const ImportAliasEntry* found = nullptr;
+        for (const ImportAliasEntry& entry : m_scopes[moduleIndex].aliases)
         {
             if (entry.alias == alias)
             {
@@ -300,7 +269,7 @@ private:
                 const AstImportDecl& imp = mod.imports[impIdx];
                 if (imp.hasAlias)
                 {
-                    const AliasEntry* existing = FindAlias(modIdx, imp.alias.name);
+                    const ImportAliasEntry* existing = FindAlias(modIdx, imp.alias.name);
                     if (existing != nullptr)
                     {
                         EmitDuplicateDiagnostic(m_sink, "ZRL3003", imp.alias.span, existing->span, "import alias",
@@ -308,7 +277,7 @@ private:
                     }
                     else
                     {
-                        AliasEntry entry;
+                        ImportAliasEntry entry;
                         entry.alias             = imp.alias.name;
                         entry.importIndex       = impIdx;
                         entry.targetModuleIndex = imp.resolvedModuleIndex;
@@ -330,7 +299,7 @@ private:
             }
 
             // Diagnose conflicting unqualified imports / local collisions eagerly.
-            for (const UnqualifiedEntry& entry : scope.unqualifiedFeatures)
+            for (const UnqualifiedFeatureEntry& entry : scope.unqualifiedFeatures)
             {
                 if (entry.targets.size() > 1u)
                 {
@@ -555,7 +524,7 @@ private:
         FeatureRef resolved;
         if (!qname.qualifier.empty())
         {
-            const AliasEntry* alias = FindAlias(moduleIndex, qname.qualifier);
+            const ImportAliasEntry* alias = FindAlias(moduleIndex, qname.qualifier);
             if (alias == nullptr)
             {
                 if (emitDiagnostics)
@@ -586,7 +555,7 @@ private:
         }
         else
         {
-            const UnqualifiedEntry* entry = FindUnqualified(moduleIndex, qname.name);
+            const UnqualifiedFeatureEntry* entry = FindUnqualified(moduleIndex, qname.name);
             if (entry != nullptr)
             {
                 if (entry->targets.size() == 1u)
@@ -1274,9 +1243,55 @@ private:
 };
 } // namespace
 
-void CheckProgramSyntaxAndNames(const LoadedProgram& program, const CompileOptions& options, DiagnosticSink& sink)
+FeatureRef ProgramResolution::ResolveFeature(const LoadedProgram&    program,
+                                             size_t                  moduleIndex,
+                                             const AstQualifiedName& qname) const
+{
+    FeatureRef resolved;
+    if (moduleIndex < scopes.size())
+    {
+        const ModuleScope& scope = scopes[moduleIndex];
+        if (!qname.qualifier.empty())
+        {
+            for (const ImportAliasEntry& alias : scope.aliases)
+            {
+                if (alias.alias == qname.qualifier && alias.targetModuleIndex < program.modules.size())
+                {
+                    const AstModule& targetMod = program.modules[alias.targetModuleIndex];
+                    for (size_t fIdx = 0u; fIdx < targetMod.features.size(); ++fIdx)
+                    {
+                        if (targetMod.features[fIdx].name.name == qname.name)
+                        {
+                            resolved.moduleIndex  = alias.targetModuleIndex;
+                            resolved.featureIndex = fIdx;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        else
+        {
+            for (const UnqualifiedFeatureEntry& entry : scope.unqualifiedFeatures)
+            {
+                if (entry.name == qname.name && entry.targets.size() == 1u)
+                {
+                    resolved = entry.targets[0];
+                    break;
+                }
+            }
+        }
+    }
+    return resolved;
+}
+
+void CheckProgramSyntaxAndNames(const LoadedProgram&  program,
+                                const CompileOptions& options,
+                                DiagnosticSink&       sink,
+                                ProgramResolution*    outResolution)
 {
     CheckerState checker(program, options, sink);
-    checker.Run();
+    checker.Run(outResolution);
 }
 } // namespace zen::zrl::detail

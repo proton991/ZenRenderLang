@@ -87,3 +87,9 @@ Reviewed lexer, recursive descent, AST ownership, loader, name resolution and CL
 Baseline 0ad8575. Reviewed tree 351b8325243dd80520f626977e4212dcf4378f64.
 
 Minimal 11/11, full 12/12 Release unit, GPU 4/4 Vulkan RTX 5080 621.47, inline/threaded x async disabled/available. View 1 Seed/First/Second (3), view 2 Seed/First (2). All 1024 RGBA8 pixels matched red and green then magenta and cyan after failed edit and configuration. Bypassed destination stayed blue. Second.source at 28:9. Reopened binary in a fresh CLI process, and checked a renamed instance changed it. Locked file and failed validation preserved previous bytes. Review corrections replaced a duplicate copy implementation with ZenRender::Features and measured the executor's live threading mode. Validation layer active, two instance extension availability warnings, no VUID messages. Evidence .review/m2-{cpu,full,cli,gpu}.log and m2fix.jsonl. Run python .review/m2.py build/full/Tools/Release/zrlc.exe.
+
+## M3 · Accepted
+
+Baseline 8881221. Reviewed tree 68441f1cc57a5a91fcde4cd88a47c51a0edaaf7f.
+
+15/15 Release unit, 8/8 GPU. Matched 128x128 PBR and fourth settled hardware GI, sky on/off, inline/threaded and async off/on. All 48 full buffer comparisons exact (native repeat, flat ZRL, GI subgraph). Probe age 3. PBR 7 live passes, GI 44. In grouped queue mode 1 and 13 groups respectively. Unchanged normalized passes, accesses, versions and dependencies. Verified server policy negatives and rejected Lighting.sources at 123:9. My same-name nested alias case failed before the review fix. Reserving the outer name before recursive lowering fixed it, including deterministic binary save and expanded Outer/Inner/Copy. Evidence .review/m3-{unit,gpu,cli}.log, m3-files.sha256 and m3-inventory.txt. External ZenRender GI shader and ZenTest diffs changed since M0, compared both paths in one binary/shader set. Compute fallback GI was not selected.

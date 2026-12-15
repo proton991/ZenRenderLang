@@ -1,0 +1,167 @@
+// ZenRender stock scene pipeline authored directly in ZRL (flat form).
+// Reference contract: ZenRender/Source/Renderer/ScenePipeline.cpp.
+// Declares all ten host boundary inputs, all 18 native scene feature instances,
+// the conditional Skybox gate with bypasses, and the single Presentation.color result.
+
+pipeline StockScene
+{
+    input selection:       SceneSelection;
+    input view:            RenderView;
+    input presentation:    ScenePresentation;
+    input skybox:          SkyboxRenderer;
+    input lighting:        LightingResources;
+    input shadowResources: ShadowResources;
+    input gi:              GIResources;
+    input voxelizer:       VoxelizerBase;
+    input description:     DebugOutputDescription;
+    input drawSkybox:      bool;
+
+    step Workspace: Workspace
+    {
+        selection    = selection;
+        view         = view;
+        presentation = presentation;
+    }
+
+    step Visibility: Visibility
+    {
+        selection       = selection;
+        gi              = gi;
+        shadowResources = shadowResources;
+    }
+
+    step Skybox: Skybox when drawSkybox
+    {
+        selection = selection;
+        skybox    = skybox;
+        view      = view;
+        color     = Workspace.color;
+
+        bypass
+        {
+            color      = Workspace.color;
+            skyVisible = drawSkybox;
+        }
+    }
+
+    step SceneCulling: SceneCulling
+    {
+        selection  = selection;
+        lighting   = lighting;
+        view       = view;
+        visibility = Visibility.visibility;
+    }
+
+    step GBuffer: GBuffer
+    {
+        selection = selection;
+        lighting  = lighting;
+        view      = view;
+        draws     = SceneCulling.draws;
+    }
+
+    step Voxelization: Voxelization
+    {
+        voxelizer  = voxelizer;
+        visibility = Visibility.visibility;
+        surfaces   = GBuffer.surfaces;
+    }
+
+    step Shadows: Shadows
+    {
+        selection       = selection;
+        shadowResources = shadowResources;
+        visibility      = Visibility.visibility;
+        voxelGI         = Voxelization.voxelGI;
+    }
+
+    step VoxelRadiance: VoxelRadiance
+    {
+        voxelGI = Voxelization.voxelGI;
+        shadows = Shadows.shadows;
+    }
+
+    step WorldRadianceCache: WorldRadianceCache
+    {
+        gi       = gi;
+        lighting = lighting;
+        view     = view;
+        surfaces = GBuffer.surfaces;
+        radiance = VoxelRadiance.radiance;
+    }
+
+    step ScreenProbe: ScreenProbe
+    {
+        gather = WorldRadianceCache.gather;
+    }
+
+    step GlossyReflections: GlossyReflections
+    {
+        gather = WorldRadianceCache.gather;
+        probes = ScreenProbe.probes;
+    }
+
+    step ScreenProbeGather: ScreenProbeGather
+    {
+        gather = WorldRadianceCache.gather;
+        probes = ScreenProbe.probes;
+        glossy = GlossyReflections.glossy;
+    }
+
+    step PixelGather: PixelGather
+    {
+        gather       = WorldRadianceCache.gather;
+        probeSources = ScreenProbeGather.probeSources;
+    }
+
+    step Lighting: Lighting
+    {
+        selection  = selection;
+        lighting   = lighting;
+        view       = view;
+        surfaces   = GBuffer.surfaces;
+        sources    = PixelGather.sources;
+        color      = Skybox.color;
+        skyVisible = Skybox.skyVisible;
+    }
+
+    step Forward: Forward
+    {
+        selection = selection;
+        lighting  = lighting;
+        view      = view;
+        surfaces  = GBuffer.surfaces;
+        path      = Lighting.path;
+    }
+
+    step ToneMapping: ToneMapping
+    {
+        selection    = selection;
+        lighting     = lighting;
+        view         = view;
+        sources      = PixelGather.sources;
+        forwardColor = Forward.forwardColor;
+        color        = Lighting.color;
+    }
+
+    step Debug: Debug
+    {
+        selection   = selection;
+        view        = view;
+        lighting    = lighting;
+        surfaces    = GBuffer.surfaces;
+        sources     = PixelGather.sources;
+        voxelizer   = voxelizer;
+        shadows     = Shadows.shadows;
+        description = description;
+        color       = ToneMapping.color;
+    }
+
+    step Presentation: Presentation
+    {
+        presentation = presentation;
+        color        = Debug.color;
+    }
+
+    result Presentation.color;
+}

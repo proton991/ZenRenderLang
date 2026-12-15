@@ -128,18 +128,19 @@ CompileResult Compiler::Compile(const SourceInput&               input,
         detail::DiagnosticSink   sink(result.diagnostics, options.limits.maxDiagnostics);
 
         {
-            detail::LoadedProgram program = detail::LoadProgram(input, options, activeResolver, sink);
-            result.dependencies           = std::move(program.dependencies);
+            detail::LoadedProgram     program = detail::LoadProgram(input, options, activeResolver, sink);
+            detail::ProgramResolution resolution;
+            result.dependencies = std::move(program.dependencies);
             if (!sink.ShouldStop() && !program.modules.empty())
             {
-                detail::CheckProgramSyntaxAndNames(program, options, sink);
+                detail::CheckProgramSyntaxAndNames(program, options, sink, &resolution);
             }
             if (!sink.HasErrors() && !sink.ShouldStop() && !program.modules.empty())
             {
                 rc::RenderPipeline lowered;
                 std::string        entryName;
-                if (detail::LowerAndValidatePipeline(program, hostRegistry, availableCapabilities, options, sink, lowered,
-                                                     entryName))
+                if (detail::LowerAndValidatePipeline(program, resolution, hostRegistry, availableCapabilities, options, sink,
+                                                     lowered, entryName))
                 {
                     result.candidate         = std::move(lowered);
                     result.entryPipelineName = std::move(entryName);

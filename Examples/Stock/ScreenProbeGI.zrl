@@ -1,0 +1,36 @@
+// Reusable GI composition library factoring the four screen-probe GI stages
+// into a typed RenderSubgraph boundary (GIGather -> LightingSources).
+// Wiring ScreenProbeGather.probeSources (ProbeSources) directly to `sources`
+// is rejected by ZenRender port validation; PixelGather.sources must be used.
+
+feature ScreenProbeGI
+{
+    input  gather:  GIGather;
+    output sources: LightingSources;
+
+    step ScreenProbe: ScreenProbe
+    {
+        gather = gather;
+    }
+
+    step GlossyReflections: GlossyReflections
+    {
+        gather = gather;
+        probes = ScreenProbe.probes;
+    }
+
+    step ScreenProbeGather: ScreenProbeGather
+    {
+        gather = gather;
+        probes = ScreenProbe.probes;
+        glossy = GlossyReflections.glossy;
+    }
+
+    step PixelGather: PixelGather
+    {
+        gather       = gather;
+        probeSources = ScreenProbeGather.probeSources;
+    }
+
+    result sources = PixelGather.sources;
+}
