@@ -80,6 +80,17 @@ struct PreparedTransferPass
     HeapVector<RHIBufferCopyRegion> bufferRegions;
 };
 
+struct PreparedRasterPass
+{
+    RHIShader*              shader{nullptr};
+    int32_t                 vpX{0};
+    int32_t                 vpY{0};
+    int32_t                 vpW{0};
+    int32_t                 vpH{0};
+    HeapVector<RHISampler*> samplers;
+    HeapVector<uint32_t>    valueWords;
+};
+
 rc::RDGImportContents ToRdgImportContents(ImportContentsKind kind)
 {
     rc::RDGImportContents out = rc::RDGImportContents::eUndefined;
@@ -230,6 +241,12 @@ bool MaterializeInputsAndImports(RuntimeBuildState& state, std::string& outError
                              texDesc.texFormat.format, outError))
                 {
                     ok = false;
+                }
+                else if (slot.expectedFormat != DataFormat::eUndefined && texDesc.texFormat.format != slot.expectedFormat)
+                {
+                    outError = "Logical texture input '" + std::string(slot.name.CStr())
+                             + "' format disagrees with declared port format";
+                    ok       = false;
                 }
                 else
                 {
@@ -956,7 +973,13 @@ bool PrepareComputePass(RuntimeBuildState&   state,
                     }
                     else if (b.kind == ProgramBindingKind::eSampledTexture)
                     {
-                        if (!state.texUsages[ver.allocIndex].HasFlag(RHITextureUsageFlagBits::eSampled))
+                        if (!b.hasSampler || outPrep.samplers[bIdx] == nullptr)
+                        {
+                            outError = "Sampled texture binding '" + std::string(b.glslName.CStr())
+                                     + "' requires a valid host sampler";
+                            ok       = false;
+                        }
+                        else if (!state.texUsages[ver.allocIndex].HasFlag(RHITextureUsageFlagBits::eSampled))
                         {
                             outError = "Texture '" + std::string(alloc.name.CStr()) + "' lacks Sampled usage";
                             ok       = false;
@@ -1108,13 +1131,542 @@ bool PrepareTransferPass(RuntimeBuildState&    state,
     return ok;
 }
 
-void RecordComputePass(RuntimeBuildState& state, const CompiledPass& pass, const PreparedComputePass& prep)
+bool ValidateLiveRasterShaderInterface(const CompiledPass&                     pass,
+                                       RHIShader*                              shader,
+                                       HeapVector<ProgramColorOutputContract>& outFragOutputs,
+                                       bool&                                   outFragMayDiscard,
+                                       std::string&                            outError)
 {
-    rc::RDGComputePassDesc passDesc;
-    passDesc.SetPassTag(pass.name);
-    passDesc.SetShader(prep.shader);
-    passDesc.allowCulling = pass.allowCulling;
+    bool ok           = false;
+    outFragMayDiscard = true;
+    outFragOutputs.clear();
 
+    const RHIFlags<RHIShaderStageFlagBits> stages = shader->GetStageFlags();
+    constexpr int64_t kVertFrag = int64_t(RHIShaderStageFlagBits::eVertex) | int64_t(RHIShaderStageFlagBits::eFragment);
+    if (int64_t(stages) != kVertFrag)
+    {
+        outError = "Shader '" + std::string(pass.programName.CStr())
+                 + "' for fullscreen raster pass must contain exclusively vertex and fragment stages";
+    }
+    else
+    {
+        bool                      hasVertexInputs = false;
+        const RHIShaderCreateInfo createInfo      = shader->GetCreateInfo();
+        if (createInfo.reflection.has_value() && !createInfo.reflection->vertexInputAttributes.empty())
+        {
+            hasVertexInputs = true;
+        }
+        else if (shader->GetModules().HasShaderStage(RHIShaderStage::eVertex))
+        {
+            ExtractVertexHasInputsFromSpirv(shader->GetModules().GetStageSPIRV(RHIShaderStage::eVertex), hasVertexInputs);
+        }
+
+        if (hasVertexInputs)
+        {
+            outError = "Shader '" + std::string(pass.programName.CStr())
+                     + "' requires vertex input attributes and cannot be used with 'draw_fullscreen'";
+        }
+        else if (!shader->GetModules().HasShaderStage(RHIShaderStage::eFragment)
+                 || !ExtractFragmentColorOutputsFromSpirv(shader->GetModules().GetStageSPIRV(RHIShaderStage::eFragment),
+                                                          outFragOutputs)
+                 || !ExtractFragmentMayDiscardFromSpirv(shader->GetModules().GetStageSPIRV(RHIShaderStage::eFragment),
+                                                        outFragMayDiscard))
+        {
+            outError = "Failed to inspect fragment color outputs for shader '" + std::string(pass.programName.CStr()) + "'";
+        }
+        else
+        {
+            ok = true;
+            if (pass.hasOfflineContract && pass.offlineContract.hasColorOutputInfo)
+            {
+                if (outFragOutputs.size() != pass.offlineContract.colorOutputs.size())
+                {
+                    outError = "Device shader '" + std::string(pass.programName.CStr())
+                             + "' fragment output count disagrees with host ProgramContract";
+                    ok       = false;
+                }
+                else
+                {
+                    for (const ProgramColorOutputContract& liveOut : outFragOutputs)
+                    {
+                        const ProgramColorOutputContract* offlineOut = pass.offlineContract.FindColorOutput(liveOut.location);
+                        if (offlineOut == nullptr || offlineOut->type != liveOut.type)
+                        {
+                            outError = "Device shader '" + std::string(pass.programName.CStr())
+                                     + "' fragment output location/type disagrees with host ProgramContract";
+                            ok       = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (ok)
+            {
+                for (const ProgramColorOutputContract& fragOut : outFragOutputs)
+                {
+                    bool covered = false;
+                    for (const CompiledColorAttachment& att : pass.colorAttachments)
+                    {
+                        if (att.slot == fragOut.location)
+                        {
+                            covered = true;
+                            break;
+                        }
+                    }
+                    if (!covered)
+                    {
+                        outError = "Raster pass '" + std::string(pass.name.CStr())
+                                 + "' is missing color_attachment for fragment shader output location "
+                                 + std::to_string(fragOut.location);
+                        ok       = false;
+                        break;
+                    }
+                }
+            }
+
+            if (ok)
+            {
+                const RHIShaderResourceDescriptorTable* srdTable = shader->GetSRDTable();
+                if (srdTable == nullptr)
+                {
+                    outError = "Device shader '" + std::string(pass.programName.CStr()) + "' has no reflection table";
+                    ok       = false;
+                }
+                else
+                {
+                    for (const std::vector<RHIShaderResourceDescriptor>& setDescs : *srdTable)
+                    {
+                        for (const RHIShaderResourceDescriptor& srd : setDescs)
+                        {
+                            if (srd.bindless)
+                            {
+                                continue;
+                            }
+                            bool bound = false;
+                            for (const CompiledComputeBind& b : pass.binds)
+                            {
+                                if (std::string_view(b.glslName.CStr()) == srd.name)
+                                {
+                                    bound = true;
+                                    break;
+                                }
+                            }
+                            if (!bound)
+                            {
+                                outError = "Raster pass '" + std::string(pass.name.CStr())
+                                         + "' is missing required shader binding '" + srd.name + "'";
+                                ok       = false;
+                                break;
+                            }
+                        }
+                        if (!ok)
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+bool PrepareRasterPass(RuntimeBuildState&  state,
+                       const EvalContext&  evalCtx,
+                       const CompiledPass& pass,
+                       PreparedRasterPass& outPrep,
+                       std::string&        outError)
+{
+    bool ok = false;
+    outPrep.samplers.resize(pass.binds.size());
+    outPrep.valueWords.resize(pass.binds.size());
+
+    if (!state.desc.resolveShader)
+    {
+        outError = "Host did not supply a shader resolver for raster pass '" + std::string(pass.name.CStr()) + "'";
+    }
+    else if (!pass.hasViewport || pass.colorAttachments.empty())
+    {
+        outError = "Raster pass '" + std::string(pass.name.CStr()) + "' is missing viewport or color attachments";
+    }
+    else
+    {
+        outPrep.shader = state.desc.resolveShader(pass.programName);
+        if (outPrep.shader == nullptr)
+        {
+            outError = "Failed to resolve shader program '" + std::string(pass.programName.CStr()) + "'";
+        }
+        else
+        {
+            HeapVector<ProgramColorOutputContract> fragOutputs;
+            bool                                   fragMayDiscard = true;
+            ok = ValidateLiveRasterShaderInterface(pass, outPrep.shader, fragOutputs, fragMayDiscard, outError);
+
+            const uint32_t maxSlots = (state.limits.maxColorAttachments < MAX_NUM_COLOR_ATTACHMENTS)
+                                        ? state.limits.maxColorAttachments
+                                        : static_cast<uint32_t>(MAX_NUM_COLOR_ATTACHMENTS);
+            if (ok && pass.colorAttachments.size() > maxSlots)
+            {
+                outError = "Raster pass '" + std::string(pass.name.CStr()) + "' exceeds device maxColorAttachments";
+                ok       = false;
+            }
+
+            HeapVector<size_t>   readAllocIndices;
+            HeapVector<uint64_t> readPhysicalIds;
+
+            for (size_t bIdx = 0u; ok && bIdx < pass.binds.size(); ++bIdx)
+            {
+                const CompiledComputeBind&         b   = pass.binds[bIdx];
+                const RHIShaderResourceDescriptor* srd = outPrep.shader->GetSRDByName(b.glslName.CStr());
+                if (srd == nullptr)
+                {
+                    outError = "Binding '" + std::string(b.glslName.CStr()) + "' does not exist in shader '"
+                             + std::string(pass.programName.CStr()) + "'";
+                    ok       = false;
+                }
+                else if (srd->arraySize != 1u)
+                {
+                    outError = "Descriptor array binding '" + std::string(b.glslName.CStr()) + "' is not supported in v1";
+                    ok       = false;
+                }
+                else if (b.kind == ProgramBindingKind::eStorageBuffer || b.kind == ProgramBindingKind::eStorageImage
+                         || srd->writable)
+                {
+                    outError = "Writable/storage binding '" + std::string(b.glslName.CStr())
+                             + "' is not supported in v1 fullscreen raster passes";
+                    ok       = false;
+                }
+                else if (!BindingKindMatchesSrd(b.kind, b.hasSampler, b.valueByteSize, *srd))
+                {
+                    outError = "Binding '" + std::string(b.glslName.CStr())
+                             + "' disagrees with device shader reflection type or value layout";
+                    ok       = false;
+                }
+                else if (b.kind == ProgramBindingKind::eValue)
+                {
+                    EvalValue ev;
+                    bool      isDyn = false;
+                    if (!EvalExprNode(evalCtx, b.valueExpr, ev, isDyn, outError) || isDyn)
+                    {
+                        ok = false;
+                    }
+                    else if (!ScalarKindMatchesExprType(b.requiredScalarKind, ev.type))
+                    {
+                        outError =
+                            "Value binding '" + std::string(b.glslName.CStr()) + "' scalar type disagrees with host contract";
+                        ok = false;
+                    }
+                    else if (ev.type == ExprValueType::eUInt)
+                    {
+                        if (ev.uintVal > static_cast<uint64_t>((std::numeric_limits<uint32_t>::max)()))
+                        {
+                            outError = "Value binding '" + std::string(b.glslName.CStr()) + "' exceeds uint32 range";
+                            ok       = false;
+                        }
+                        else
+                        {
+                            outPrep.valueWords[bIdx] = static_cast<uint32_t>(ev.uintVal);
+                        }
+                    }
+                    else if (ev.type == ExprValueType::eFloat)
+                    {
+                        uint32_t bits = 0u;
+                        std::memcpy(&bits, &ev.floatVal, sizeof(bits));
+                        outPrep.valueWords[bIdx] = bits;
+                    }
+                    else if (ev.type == ExprValueType::eBool)
+                    {
+                        outPrep.valueWords[bIdx] = ev.boolVal ? 1u : 0u;
+                    }
+                    else
+                    {
+                        outError = "Unsupported scalar type for value binding '" + std::string(b.glslName.CStr()) + "'";
+                        ok       = false;
+                    }
+                }
+                else if (b.kind == ProgramBindingKind::eSampler)
+                {
+                    if (!state.desc.resolveSampler)
+                    {
+                        outError = "Host did not supply a sampler resolver";
+                        ok       = false;
+                    }
+                    else
+                    {
+                        outPrep.samplers[bIdx] = state.desc.resolveSampler(b.samplerName);
+                        if (outPrep.samplers[bIdx] == nullptr)
+                        {
+                            outError = "Failed to resolve host sampler '" + std::string(b.samplerName.CStr()) + "'";
+                            ok       = false;
+                        }
+                    }
+                }
+                else if (b.kind == ProgramBindingKind::eSampledTexture)
+                {
+                    const CompiledVersion&  ver   = state.desc.versions[b.versionIndex];
+                    const CompiledResource& alloc = state.desc.resources[ver.allocIndex];
+                    if (!b.hasSampler || !state.desc.resolveSampler)
+                    {
+                        outError =
+                            "Sampled texture binding '" + std::string(b.glslName.CStr()) + "' requires a host sampler resolver";
+                        ok = false;
+                    }
+                    else
+                    {
+                        outPrep.samplers[bIdx] = state.desc.resolveSampler(b.samplerName);
+                        if (outPrep.samplers[bIdx] == nullptr)
+                        {
+                            outError = "Failed to resolve host sampler '" + std::string(b.samplerName.CStr()) + "'";
+                            ok       = false;
+                        }
+                        else if (!state.versionDefined[b.versionIndex])
+                        {
+                            outError = "Sampled texture binding '" + std::string(b.glslName.CStr())
+                                     + "' reads unwritten/undefined texture '" + std::string(ver.name.CStr()) + "'";
+                            ok       = false;
+                        }
+                        else if (!state.texUsages[ver.allocIndex].HasFlag(RHITextureUsageFlagBits::eSampled))
+                        {
+                            outError = "Texture '" + std::string(alloc.name.CStr()) + "' lacks Sampled usage";
+                            ok       = false;
+                        }
+                        else
+                        {
+                            readAllocIndices.push_back(ver.allocIndex);
+                            if (state.allocPhysicalIds[ver.allocIndex] != 0u)
+                            {
+                                readPhysicalIds.push_back(state.allocPhysicalIds[ver.allocIndex]);
+                            }
+                        }
+                    }
+                }
+                else if (b.kind == ProgramBindingKind::eUniformBuffer)
+                {
+                    const CompiledVersion&  ver   = state.desc.versions[b.versionIndex];
+                    const CompiledResource& alloc = state.desc.resources[ver.allocIndex];
+                    if (!state.versionDefined[b.versionIndex])
+                    {
+                        outError = "Uniform buffer binding '" + std::string(b.glslName.CStr())
+                                 + "' reads unwritten/undefined buffer '" + std::string(ver.name.CStr()) + "'";
+                        ok       = false;
+                    }
+                    else if (!state.bufUsages[ver.allocIndex].HasFlag(RHIBufferUsageFlagBits::eUniformBuffer))
+                    {
+                        outError = "Buffer '" + std::string(alloc.name.CStr()) + "' lacks UniformBuffer usage";
+                        ok       = false;
+                    }
+                    else if (srd->blockSize > 0u && state.bufSizes[ver.allocIndex] < srd->blockSize)
+                    {
+                        outError = "Uniform buffer '" + std::string(alloc.name.CStr())
+                                 + "' is smaller than reflected uniform block size";
+                        ok       = false;
+                    }
+                }
+            }
+
+            uint64_t vpX = 0u;
+            uint64_t vpY = 0u;
+            uint64_t vpW = 0u;
+            uint64_t vpH = 0u;
+            if (ok)
+            {
+                ok = EvalUInt64Runtime(evalCtx, pass.viewportX, vpX, outError)
+                  && EvalUInt64Runtime(evalCtx, pass.viewportY, vpY, outError)
+                  && EvalUInt64Runtime(evalCtx, pass.viewportW, vpW, outError)
+                  && EvalUInt64Runtime(evalCtx, pass.viewportH, vpH, outError);
+            }
+
+            uint32_t             firstW = 0u;
+            uint32_t             firstH = 0u;
+            HeapVector<size_t>   writeAllocIndices;
+            HeapVector<uint64_t> writePhysicalIds;
+
+            for (size_t aIdx = 0u; ok && aIdx < pass.colorAttachments.size(); ++aIdx)
+            {
+                const CompiledColorAttachment& att        = pass.colorAttachments[aIdx];
+                const CompiledVersion&         ver        = state.desc.versions[att.versionIndex];
+                const CompiledResource&        alloc      = state.desc.resources[ver.allocIndex];
+
+                const ProgramColorOutputContract* fragOut = nullptr;
+                for (const ProgramColorOutputContract& fo : fragOutputs)
+                {
+                    if (fo.location == att.slot)
+                    {
+                        fragOut = &fo;
+                        break;
+                    }
+                }
+
+                if (att.slot != static_cast<uint32_t>(aIdx))
+                {
+                    outError = "Raster pass color attachment slots must be contiguous starting at 0";
+                    ok       = false;
+                }
+                else if (fragOut == nullptr)
+                {
+                    outError = "color_attachment slot " + std::to_string(att.slot)
+                             + " has no matching fragment shader output in '" + std::string(pass.programName.CStr()) + "'";
+                    ok       = false;
+                }
+                else if (ver.versionNumber == 0u)
+                {
+                    outError = "color_attachment target must be an explicit 'version', not base texture '"
+                             + std::string(ver.name.CStr()) + "'";
+                    ok       = false;
+                }
+                else if (!state.texUsages[ver.allocIndex].HasFlag(RHITextureUsageFlagBits::eColorAttachment))
+                {
+                    outError = "Texture '" + std::string(alloc.name.CStr()) + "' lacks ColorAttachment usage";
+                    ok       = false;
+                }
+                else if (!ValidateV1SingleColor2DTexture(ver.name.CStr(), state.texIs2D[ver.allocIndex],
+                                                         state.texWidths[ver.allocIndex], state.texHeights[ver.allocIndex],
+                                                         state.texDepths[ver.allocIndex], state.texMipmaps[ver.allocIndex],
+                                                         state.texArrayLayers[ver.allocIndex], state.texSamples[ver.allocIndex],
+                                                         state.texFormats[ver.allocIndex], outError))
+                {
+                    ok = false;
+                }
+                else if (!FormatMatchesFragmentOutputType(state.texFormats[ver.allocIndex], fragOut->type))
+                {
+                    outError = "color_attachment '" + std::string(ver.name.CStr())
+                             + "' format disagrees with fragment shader output type at location " + std::to_string(att.slot);
+                    ok       = false;
+                }
+                else
+                {
+                    const uint32_t attW   = state.texWidths[ver.allocIndex];
+                    const uint32_t attH   = state.texHeights[ver.allocIndex];
+                    const uint64_t physId = state.allocPhysicalIds[ver.allocIndex];
+
+                    for (const size_t rAlloc : readAllocIndices)
+                    {
+                        if (rAlloc == ver.allocIndex)
+                        {
+                            outError = "Incompatible alias: raster pass reads and writes the same texture '"
+                                     + std::string(alloc.name.CStr()) + "'";
+                            ok       = false;
+                            break;
+                        }
+                    }
+                    for (const uint64_t rPhys : readPhysicalIds)
+                    {
+                        if (ok && physId != 0u && rPhys == physId)
+                        {
+                            outError = "Incompatible physical texture alias between sampled input and color attachment";
+                            ok       = false;
+                            break;
+                        }
+                    }
+                    for (const size_t wAlloc : writeAllocIndices)
+                    {
+                        if (ok && wAlloc == ver.allocIndex)
+                        {
+                            outError = "Incompatible alias: multiple color attachments target the same texture allocation";
+                            ok       = false;
+                            break;
+                        }
+                    }
+                    for (const uint64_t wPhys : writePhysicalIds)
+                    {
+                        if (ok && physId != 0u && wPhys == physId)
+                        {
+                            outError = "Incompatible physical texture alias across multiple color attachments";
+                            ok       = false;
+                            break;
+                        }
+                    }
+
+                    if (ok)
+                    {
+                        if (aIdx == 0u)
+                        {
+                            firstW = attW;
+                            firstH = attH;
+                        }
+                        else if (attW != firstW || attH != firstH)
+                        {
+                            outError = "Color attachments in raster pass '" + std::string(pass.name.CStr())
+                                     + "' have mismatched extents";
+                            ok       = false;
+                        }
+                    }
+
+                    bool fullCoverage = false;
+                    if (ok)
+                    {
+                        ok = ValidateRasterViewportAgainstAttachment(vpX, vpY, vpW, vpH, attW, attH, fullCoverage, outError);
+                    }
+
+                    if (ok)
+                    {
+                        const bool prevDefined = state.versionDefined[ver.prevVersionIndex];
+                        const bool hasFullCoverageGuarantee =
+                            pass.hasOfflineContract && pass.offlineContract.guaranteesFullRasterCoverage && !fragMayDiscard;
+
+                        if (att.fullWrite && !hasFullCoverageGuarantee)
+                        {
+                            outError = "'full_write' on color_attachment '" + std::string(ver.name.CStr())
+                                     + "' requires a host ProgramContract guaranteeing full raster coverage without discard";
+                            ok       = false;
+                        }
+                        else if (att.loadOp == RHIRenderTargetLoadOp::eLoad && !prevDefined)
+                        {
+                            outError = "Invalid 'load: load' on color_attachment '" + std::string(ver.name.CStr())
+                                     + "' with undefined prior contents";
+                            ok       = false;
+                        }
+                        else if (att.loadOp == RHIRenderTargetLoadOp::eNone && att.storeOp == RHIRenderTargetStoreOp::eStore)
+                        {
+                            if (!att.fullWrite || !fullCoverage || !hasFullCoverageGuarantee)
+                            {
+                                outError = "color_attachment '" + std::string(ver.name.CStr())
+                                         + "' with 'load: none' and 'store: store' requires 'full_write', full-attachment "
+                                           "viewport, and host full raster coverage guarantee";
+                                ok       = false;
+                            }
+                        }
+                        else if (att.loadOp == RHIRenderTargetLoadOp::eClear && !fullCoverage && !prevDefined)
+                        {
+                            outError = "Partial-viewport 'load: clear' on undefined color_attachment '"
+                                     + std::string(ver.name.CStr()) + "' leaves outer pixels undefined";
+                            ok       = false;
+                        }
+                    }
+
+                    if (ok)
+                    {
+                        writeAllocIndices.push_back(ver.allocIndex);
+                        if (physId != 0u)
+                        {
+                            writePhysicalIds.push_back(physId);
+                        }
+                        state.versionDefined[att.versionIndex] = (att.storeOp == RHIRenderTargetStoreOp::eStore);
+                    }
+                }
+            }
+
+            if (ok)
+            {
+                outPrep.vpX = static_cast<int32_t>(vpX);
+                outPrep.vpY = static_cast<int32_t>(vpY);
+                outPrep.vpW = static_cast<int32_t>(vpW);
+                outPrep.vpH = static_cast<int32_t>(vpH);
+            }
+        }
+    }
+
+    return ok;
+}
+
+void ApplyPassShaderBindings(RuntimeBuildState&             state,
+                             const CompiledPass&            pass,
+                             RHIShader*                     shader,
+                             const HeapVector<RHISampler*>& samplers,
+                             const HeapVector<uint32_t>&    valueWords,
+                             rc::RDGPassDescBase&           passDesc)
+{
     for (size_t bIdx = 0u; bIdx < pass.binds.size(); ++bIdx)
     {
         const CompiledComputeBind&    b = pass.binds[bIdx];
@@ -1134,26 +1686,60 @@ void RecordComputePass(RuntimeBuildState& state, const CompiledPass& pass, const
         }
         else if (b.kind == ProgramBindingKind::eSampledTexture)
         {
-            passDesc.BindSampledTexture(b.glslName, prep.samplers[bIdx], state.versionTextures[b.versionIndex]);
+            passDesc.BindSampledTexture(b.glslName, samplers[bIdx], state.versionTextures[b.versionIndex]);
         }
         else if (b.kind == ProgramBindingKind::eSampler)
         {
-            passDesc.BindSampler(b.glslName, prep.samplers[bIdx]);
+            passDesc.BindSampler(b.glslName, samplers[bIdx]);
         }
         else if (b.kind == ProgramBindingKind::eValue)
         {
-            const RHIShaderResourceDescriptor* srd        = prep.shader->GetSRDByName(b.glslName.CStr());
+            const RHIShaderResourceDescriptor* srd        = shader->GetSRDByName(b.glslName.CStr());
             const uint32_t                     uploadSize = (srd != nullptr && srd->blockSize == 16u) ? 16u : b.valueByteSize;
-            std::array<uint32_t, 4>            padded{prep.valueWords[bIdx], 0u, 0u, 0u};
+            std::array<uint32_t, 4>            padded{valueWords[bIdx], 0u, 0u, 0u};
             passDesc.BindValue(b.glslName, padded.data(), uploadSize);
         }
     }
+}
+
+void RecordComputePass(RuntimeBuildState& state, const CompiledPass& pass, const PreparedComputePass& prep)
+{
+    rc::RDGComputePassDesc passDesc;
+    passDesc.SetPassTag(pass.name);
+    passDesc.SetShader(prep.shader);
+    passDesc.allowCulling = pass.allowCulling;
+    ApplyPassShaderBindings(state, pass, prep.shader, prep.samplers, prep.valueWords, passDesc);
 
     const uint32_t gx = prep.gx;
     const uint32_t gy = prep.gy;
     const uint32_t gz = prep.gz;
     state.build.Graph().AddComputePass(std::move(passDesc)).RecordPassCommands([gx, gy, gz](rc::RDGPassCmdEncoder& encoder) {
         encoder.Dispatch(gx, static_cast<int32_t>(gy), static_cast<int32_t>(gz));
+    });
+}
+
+void RecordRasterPass(RuntimeBuildState& state, const CompiledPass& pass, const PreparedRasterPass& prep)
+{
+    rc::RDGGraphicsPassDesc passDesc;
+    passDesc.SetPassTag(pass.name);
+    passDesc.SetShader(prep.shader);
+    passDesc.allowCulling                               = pass.allowCulling;
+    passDesc.pipelineStates.rasterizationState.cullMode = RHIPolygonCullMode::eDisabled;
+    passDesc.pipelineStates.depthStencilState =
+        RHIGfxPipelineDepthStencilState::Create(false, false, RHIDepthCompareOperator::eAlways);
+    passDesc.pipelineStates.dynamicStates.Enable(RHIDynamicState::eScissor, RHIDynamicState::eViewport);
+    passDesc.SetRenderArea(prep.vpX, prep.vpY, prep.vpW, prep.vpH);
+
+    for (const CompiledColorAttachment& att : pass.colorAttachments)
+    {
+        passDesc.pipelineStates.colorBlendState.AddAttachment();
+        passDesc.AddColorOutput(state.versionTextures[att.versionIndex], att.loadOp, att.storeOp, att.fullWrite);
+    }
+
+    ApplyPassShaderBindings(state, pass, prep.shader, prep.samplers, prep.valueWords, passDesc);
+
+    state.build.Graph().AddGraphicsPass(std::move(passDesc)).RecordPassCommands([](rc::RDGPassCmdEncoder& encoder) {
+        encoder.Draw(3u, 1u, 0u, 0u);
     });
 }
 
@@ -1212,6 +1798,7 @@ public:
             std::string                      err;
             HeapVector<PreparedComputePass>  preparedComputes(desc.passes.size());
             HeapVector<PreparedTransferPass> preparedTransfers(desc.passes.size());
+            HeapVector<PreparedRasterPass>   preparedRasters(desc.passes.size());
 
             bool valid = MaterializeInputsAndImports(state, err) && CreateTransientResources(state, evalCtx, err)
                       && CreateExplicitVersions(state, err);
@@ -1219,8 +1806,18 @@ public:
             for (size_t pIdx = 0u; valid && pIdx < desc.passes.size(); ++pIdx)
             {
                 const CompiledPass& pass = desc.passes[pIdx];
-                valid = pass.isTransfer ? PrepareTransferPass(state, evalCtx, pass, preparedTransfers[pIdx], err)
-                                        : PrepareComputePass(state, evalCtx, pass, preparedComputes[pIdx], err);
+                if (pass.kind == CompiledPassKind::eTransfer)
+                {
+                    valid = PrepareTransferPass(state, evalCtx, pass, preparedTransfers[pIdx], err);
+                }
+                else if (pass.kind == CompiledPassKind::eRaster)
+                {
+                    valid = PrepareRasterPass(state, evalCtx, pass, preparedRasters[pIdx], err);
+                }
+                else
+                {
+                    valid = PrepareComputePass(state, evalCtx, pass, preparedComputes[pIdx], err);
+                }
             }
 
             for (const CompiledOutputBinding& out : desc.outputs)
@@ -1234,6 +1831,15 @@ public:
                     err   = "Output '" + std::string(out.portName.CStr()) + "' publishes an undefined resource";
                     valid = false;
                 }
+                else if (out.isTexture && out.expectedFormat != DataFormat::eUndefined)
+                {
+                    const size_t allocIdx = desc.versions[out.versionIndex].allocIndex;
+                    if (state.texFormats[allocIdx] != out.expectedFormat)
+                    {
+                        err   = "Output '" + std::string(out.portName.CStr()) + "' texture format disagrees with declared port";
+                        valid = false;
+                    }
+                }
             }
 
             if (valid)
@@ -1241,9 +1847,13 @@ public:
                 for (size_t pIdx = 0u; pIdx < desc.passes.size(); ++pIdx)
                 {
                     const CompiledPass& pass = desc.passes[pIdx];
-                    if (pass.isTransfer)
+                    if (pass.kind == CompiledPassKind::eTransfer)
                     {
                         RecordTransferPass(state, pass, preparedTransfers[pIdx]);
+                    }
+                    else if (pass.kind == CompiledPassKind::eRaster)
+                    {
+                        RecordRasterPass(state, pass, preparedRasters[pIdx]);
                     }
                     else
                     {

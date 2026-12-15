@@ -590,11 +590,134 @@ bool ParseTextureUsageFlag(std::string_view name, RHITextureUsageFlagBits& outFl
     return ok;
 }
 
+bool ParseRenderTargetLoadOp(std::string_view name, RHIRenderTargetLoadOp& outOp)
+{
+    bool ok = true;
+    if (name == "clear")
+    {
+        outOp = RHIRenderTargetLoadOp::eClear;
+    }
+    else if (name == "load")
+    {
+        outOp = RHIRenderTargetLoadOp::eLoad;
+    }
+    else if (name == "none")
+    {
+        outOp = RHIRenderTargetLoadOp::eNone;
+    }
+    else
+    {
+        ok = false;
+    }
+    return ok;
+}
+
+bool ParseRenderTargetStoreOp(std::string_view name, RHIRenderTargetStoreOp& outOp)
+{
+    bool ok = true;
+    if (name == "store")
+    {
+        outOp = RHIRenderTargetStoreOp::eStore;
+    }
+    else if (name == "none")
+    {
+        outOp = RHIRenderTargetStoreOp::eNone;
+    }
+    else
+    {
+        ok = false;
+    }
+    return ok;
+}
+
 bool IsSupportedV1ColorFormat(DataFormat format)
 {
     const TextureFormatBlockInfo block = GetTextureFormatBlockInfo(format);
     return format != DataFormat::eUndefined && !FormatIsDepthOnly(format) && !FormatIsStencilOnly(format)
         && !FormatIsDepthStencil(format) && block.bytes != 0u && block.width == 1u && block.height == 1u;
+}
+
+bool FormatMatchesFragmentOutputType(DataFormat format, FragmentOutputType outputType)
+{
+    bool ok = false;
+    if (IsSupportedV1ColorFormat(format))
+    {
+        bool isUInt = false;
+        bool isSInt = false;
+        switch (format)
+        {
+            case DataFormat::eR8UInt:
+            case DataFormat::eR8G8B8A8UInt:
+            case DataFormat::eR16UInt:
+            case DataFormat::eR16G16UInt:
+            case DataFormat::eR16G16B16UInt:
+            case DataFormat::eR16G16B16A16UInt:
+            case DataFormat::eR32UInt:
+            case DataFormat::eR32G32UInt:
+            case DataFormat::eR32G32B32UInt:
+            case DataFormat::eR32G32B32A32UInt:
+            case DataFormat::eR64UInt:
+            case DataFormat::eR64G64UInt:
+            case DataFormat::eR64G64B64UInt:
+            case DataFormat::eR64G64B64A64UInt: isUInt = true; break;
+            case DataFormat::eR16SInt:
+            case DataFormat::eR16G16SInt:
+            case DataFormat::eR16G16B16SInt:
+            case DataFormat::eR16G16B16A16SInt:
+            case DataFormat::eR32SInt:
+            case DataFormat::eR32G32SInt:
+            case DataFormat::eR32G32B32SInt:
+            case DataFormat::eR32G32B32A32SInt:
+            case DataFormat::eR64SInt:
+            case DataFormat::eR64G64SInt:
+            case DataFormat::eR64G64B64SInt:
+            case DataFormat::eR64G64B64A64SInt: isSInt = true; break;
+            default: break;
+        }
+        switch (outputType)
+        {
+            case FragmentOutputType::eFloat: ok = !isUInt && !isSInt; break;
+            case FragmentOutputType::eUInt: ok = isUInt; break;
+            case FragmentOutputType::eSInt: ok = isSInt; break;
+        }
+    }
+    return ok;
+}
+
+bool ValidateRasterViewportAgainstAttachment(uint64_t     vpX,
+                                             uint64_t     vpY,
+                                             uint64_t     vpW,
+                                             uint64_t     vpH,
+                                             uint32_t     attW,
+                                             uint32_t     attH,
+                                             bool&        outFullCoverage,
+                                             std::string& outError)
+{
+    bool ok                    = false;
+    outFullCoverage            = false;
+    constexpr uint64_t kMaxI32 = static_cast<uint64_t>((std::numeric_limits<int32_t>::max)());
+
+    if (vpW == 0u || vpH == 0u)
+    {
+        outError = "Raster viewport width and height must be greater than zero";
+    }
+    else if (vpX > kMaxI32 || vpY > kMaxI32 || vpW > kMaxI32 || vpH > kMaxI32 || vpX + vpW > kMaxI32 || vpY + vpH > kMaxI32)
+    {
+        outError = "Raster viewport coordinates exceed signed 32-bit RHI coordinate range";
+    }
+    else if (vpX > static_cast<uint64_t>(attW) || vpW > static_cast<uint64_t>(attW) - vpX || vpY > static_cast<uint64_t>(attH)
+             || vpH > static_cast<uint64_t>(attH) - vpY)
+    {
+        outError = "Raster viewport (" + std::to_string(vpX) + ", " + std::to_string(vpY) + ", " + std::to_string(vpW) + ", "
+                 + std::to_string(vpH) + ") exceeds color attachment extent (" + std::to_string(attW) + ", "
+                 + std::to_string(attH) + ")";
+    }
+    else
+    {
+        outFullCoverage = (vpX == 0u && vpY == 0u && vpW == static_cast<uint64_t>(attW) && vpH == static_cast<uint64_t>(attH));
+        ok              = true;
+    }
+    return ok;
 }
 
 bool ScalarKindMatchesExprType(ProgramValueScalarKind requiredKind, ExprValueType actualType)
@@ -619,6 +742,7 @@ bool ScalarValueMatchesBlockSize(uint32_t blockSize, uint32_t scalarByteSize)
 }
 
 bool BindingKindMatchesContract(ProgramBindingKind            bindKind,
+                                bool                          hasSampler,
                                 const ProgramBindingContract& contract,
                                 ExprValueType                 valueType,
                                 uint32_t                      valueByteSize)
@@ -630,6 +754,10 @@ bool BindingKindMatchesContract(ProgramBindingKind            bindKind,
         {
             matches = ScalarValueMatchesBlockSize(contract.valueByteSize, valueByteSize)
                    && ScalarKindMatchesExprType(contract.valueScalarKind, valueType);
+        }
+        else if (bindKind == ProgramBindingKind::eSampledTexture)
+        {
+            matches = (hasSampler == contract.combinedSampler);
         }
         else
         {
@@ -961,7 +1089,7 @@ bool ValidateResolvedSettings(const AuthoredFeatureDesc&                        
         for (size_t pIdx = 0u; ok && pIdx < desc.passes.size(); ++pIdx)
         {
             const CompiledPass& pass = desc.passes[pIdx];
-            if (!pass.isTransfer)
+            if (pass.kind == CompiledPassKind::eCompute)
             {
                 EvalValue gx;
                 EvalValue gy;
@@ -1070,6 +1198,81 @@ bool ValidateResolvedSettings(const AuthoredFeatureDesc&                        
                     else
                     {
                         ok = false;
+                    }
+                }
+            }
+            else if (pass.kind == CompiledPassKind::eRaster && pass.hasViewport)
+            {
+                EvalValue vx;
+                EvalValue vy;
+                EvalValue vw;
+                EvalValue vh;
+                bool      dx = false;
+                bool      dy = false;
+                bool      dw = false;
+                bool      dh = false;
+                if (!EvalExprNode(ctx, pass.viewportX, vx, dx, err) || !EvalExprNode(ctx, pass.viewportY, vy, dy, err)
+                    || !EvalExprNode(ctx, pass.viewportW, vw, dw, err) || !EvalExprNode(ctx, pass.viewportH, vh, dh, err))
+                {
+                    ok = false;
+                }
+                else
+                {
+                    constexpr uint64_t kMaxI32 = static_cast<uint64_t>((std::numeric_limits<int32_t>::max)());
+                    if ((!dw && (vw.uintVal == 0u || vw.uintVal > kMaxI32))
+                        || (!dh && (vh.uintVal == 0u || vh.uintVal > kMaxI32)) || (!dx && vx.uintVal > kMaxI32)
+                        || (!dy && vy.uintVal > kMaxI32))
+                    {
+                        ok = false;
+                    }
+                    if (ok)
+                    {
+                        for (const CompiledColorAttachment& att : pass.colorAttachments)
+                        {
+                            if (att.fullWrite
+                                && (!pass.hasOfflineContract || !pass.offlineContract.guaranteesFullRasterCoverage))
+                            {
+                                ok = false;
+                                break;
+                            }
+                            if (att.loadOp == RHIRenderTargetLoadOp::eNone && att.storeOp == RHIRenderTargetStoreOp::eStore
+                                && !att.fullWrite)
+                            {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (ok && !dx && !dy && !dw && !dh)
+                    {
+                        for (const CompiledColorAttachment& att : pass.colorAttachments)
+                        {
+                            const CompiledVersion& ver = desc.versions[att.versionIndex];
+                            if (!staticTexKnown[ver.allocIndex])
+                            {
+                                continue;
+                            }
+                            bool fullCoverage = false;
+                            if (!ValidateRasterViewportAgainstAttachment(vx.uintVal, vy.uintVal, vw.uintVal, vh.uintVal,
+                                                                         staticTexW[ver.allocIndex], staticTexH[ver.allocIndex],
+                                                                         fullCoverage, err))
+                            {
+                                ok = false;
+                                break;
+                            }
+                            const bool prevDefined = desc.versions[ver.prevVersionIndex].guaranteedDefined;
+                            if (att.loadOp == RHIRenderTargetLoadOp::eNone && att.storeOp == RHIRenderTargetStoreOp::eStore
+                                && (!att.fullWrite || !fullCoverage))
+                            {
+                                ok = false;
+                                break;
+                            }
+                            if (att.loadOp == RHIRenderTargetLoadOp::eClear && !fullCoverage && !prevDefined)
+                            {
+                                ok = false;
+                                break;
+                            }
+                        }
                     }
                 }
             }

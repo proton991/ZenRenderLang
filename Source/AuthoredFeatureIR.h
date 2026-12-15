@@ -174,26 +174,48 @@ struct CompiledCopyTexture
     size_t dstVersion{kInvalidAstIndex};
 };
 
+enum class CompiledPassKind : uint8_t
+{
+    eCompute = 0,
+    eTransfer,
+    eRaster
+};
+
+struct CompiledColorAttachment
+{
+    uint32_t               slot{0u};
+    size_t                 versionIndex{kInvalidAstIndex};
+    RHIRenderTargetLoadOp  loadOp{RHIRenderTargetLoadOp::eClear};
+    RHIRenderTargetStoreOp storeOp{RHIRenderTargetStoreOp::eStore};
+    bool                   fullWrite{false};
+};
+
 struct CompiledPass
 {
-    NameID                          name;
-    bool                            isTransfer{false};
-    bool                            allowCulling{false};
-    bool                            neverCull{false};
-    NameID                          programName;
-    bool                            hasOfflineContract{false};
-    ProgramContract                 offlineContract;
-    size_t                          elementCountBindIndex{kInvalidAstIndex};
-    HeapVector<CompiledComputeBind> binds;
-    size_t                          dispatchX{kInvalidAstIndex};
-    size_t                          dispatchY{kInvalidAstIndex};
-    size_t                          dispatchZ{kInvalidAstIndex};
-    bool                            hasWorkgroup{false};
-    size_t                          workgroupX{kInvalidAstIndex};
-    size_t                          workgroupY{kInvalidAstIndex};
-    size_t                          workgroupZ{kInvalidAstIndex};
-    HeapVector<CompiledCopyBuffer>  copyBuffers;
-    HeapVector<CompiledCopyTexture> copyTextures;
+    NameID                              name;
+    CompiledPassKind                    kind{CompiledPassKind::eCompute};
+    bool                                allowCulling{false};
+    bool                                neverCull{false};
+    NameID                              programName;
+    bool                                hasOfflineContract{false};
+    ProgramContract                     offlineContract;
+    size_t                              elementCountBindIndex{kInvalidAstIndex};
+    HeapVector<CompiledComputeBind>     binds;
+    size_t                              dispatchX{kInvalidAstIndex};
+    size_t                              dispatchY{kInvalidAstIndex};
+    size_t                              dispatchZ{kInvalidAstIndex};
+    bool                                hasWorkgroup{false};
+    size_t                              workgroupX{kInvalidAstIndex};
+    size_t                              workgroupY{kInvalidAstIndex};
+    size_t                              workgroupZ{kInvalidAstIndex};
+    HeapVector<CompiledCopyBuffer>      copyBuffers;
+    HeapVector<CompiledCopyTexture>     copyTextures;
+    HeapVector<CompiledColorAttachment> colorAttachments;
+    bool                                hasViewport{false};
+    size_t                              viewportX{kInvalidAstIndex};
+    size_t                              viewportY{kInvalidAstIndex};
+    size_t                              viewportW{kInvalidAstIndex};
+    size_t                              viewportH{kInvalidAstIndex};
 };
 
 struct CompiledOutputBinding
@@ -260,11 +282,24 @@ bool EvalUInt32Runtime(const EvalContext& ctx, size_t exprIdx, uint32_t& outVal,
 bool ParseImportContentsMode(std::string_view name, bool isTexture, ImportContentsKind& outKind, std::string& outError);
 bool ParseBufferUsageFlag(std::string_view name, RHIBufferUsageFlagBits& outFlag);
 bool ParseTextureUsageFlag(std::string_view name, RHITextureUsageFlagBits& outFlag);
+bool ParseRenderTargetLoadOp(std::string_view name, RHIRenderTargetLoadOp& outOp);
+bool ParseRenderTargetStoreOp(std::string_view name, RHIRenderTargetStoreOp& outOp);
 bool IsSupportedV1ColorFormat(DataFormat format);
+bool FormatMatchesFragmentOutputType(DataFormat format, FragmentOutputType outputType);
+
+bool ValidateRasterViewportAgainstAttachment(uint64_t     vpX,
+                                             uint64_t     vpY,
+                                             uint64_t     vpW,
+                                             uint64_t     vpH,
+                                             uint32_t     attW,
+                                             uint32_t     attH,
+                                             bool&        outFullCoverage,
+                                             std::string& outError);
 
 bool ScalarKindMatchesExprType(ProgramValueScalarKind requiredKind, ExprValueType actualType);
 bool ScalarValueMatchesBlockSize(uint32_t blockSize, uint32_t scalarByteSize);
 bool BindingKindMatchesContract(ProgramBindingKind            bindKind,
+                                bool                          hasSampler,
                                 const ProgramBindingContract& contract,
                                 ExprValueType                 valueType,
                                 uint32_t                      valueByteSize);

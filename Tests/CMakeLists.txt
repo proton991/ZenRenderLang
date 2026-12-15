@@ -31,16 +31,28 @@ if(TARGET zrlc)
         ZRL_CLI_PATH="$<TARGET_FILE:zrlc>")
 endif()
 
+add_executable(ZenRenderLangAuthoredRasterTests AuthoredRasterTests.cpp)
+target_link_libraries(ZenRenderLangAuthoredRasterTests PRIVATE ZenRenderLang::Compiler ZenRenderLangHostProfiles)
+target_compile_definitions(ZenRenderLangAuthoredRasterTests PRIVATE
+    ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
+if(TARGET zrlc)
+    target_compile_definitions(ZenRenderLangAuthoredRasterTests PRIVATE
+        ZRL_CLI_PATH="$<TARGET_FILE:zrlc>")
+endif()
+
 if(MSVC)
     target_compile_options(ZenRenderLangSkeletonTests PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(ZenRenderLangFrontendTests PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(ZenRenderLangCompositionTests PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(ZenRenderLangAuthoredComputeTransferTests PRIVATE /W4 /permissive- /utf-8)
+    target_compile_options(ZenRenderLangAuthoredRasterTests PRIVATE /W4 /permissive- /utf-8)
 else()
     target_compile_options(ZenRenderLangSkeletonTests PRIVATE -Wall -Wextra)
     target_compile_options(ZenRenderLangFrontendTests PRIVATE -Wall -Wextra)
     target_compile_options(ZenRenderLangCompositionTests PRIVATE -Wall -Wextra)
     target_compile_options(ZenRenderLangAuthoredComputeTransferTests PRIVATE -Wall -Wextra)
+    target_compile_options(ZenRenderLangAuthoredRasterTests PRIVATE -Wall -Wextra)
 endif()
 
 add_test(NAME ZenRenderLangSkeletonTests COMMAND ZenRenderLangSkeletonTests)
@@ -54,6 +66,9 @@ set_tests_properties(ZenRenderLangCompositionTests PROPERTIES LABELS unit)
 
 add_test(NAME ZenRenderLangAuthoredComputeTransferTests COMMAND ZenRenderLangAuthoredComputeTransferTests)
 set_tests_properties(ZenRenderLangAuthoredComputeTransferTests PROPERTIES LABELS unit)
+
+add_test(NAME ZenRenderLangAuthoredRasterTests COMMAND ZenRenderLangAuthoredRasterTests)
+set_tests_properties(ZenRenderLangAuthoredRasterTests PROPERTIES LABELS unit)
 
 if(TARGET zrlc)
     add_test(NAME ZenRenderLangCliVersion COMMAND zrlc --version)
@@ -91,10 +106,35 @@ if(TARGET zrlc)
         LABELS unit
         PASS_REGULAR_EXPRESSION "syntax-only check passed")
 
-    add_test(NAME ZenRenderLangCliCheckSpec04RejectsRasterInM4 COMMAND zrlc check --profile compute "${CMAKE_SOURCE_DIR}/Examples/Spec/04_two_pass_effect.zrl")
-    set_tests_properties(ZenRenderLangCliCheckSpec04RejectsRasterInM4 PROPERTIES
+    add_test(NAME ZenRenderLangCliCheckSpec04RasterProfile COMMAND zrlc check --profile raster "${CMAKE_SOURCE_DIR}/Examples/Spec/04_two_pass_effect.zrl")
+    set_tests_properties(ZenRenderLangCliCheckSpec04RasterProfile PROPERTIES
         LABELS unit
-        WILL_FAIL TRUE)
+        PASS_REGULAR_EXPRESSION "full check passed for pipeline 'TwoPassDemo' with profile 'raster'")
+
+    add_test(NAME ZenRenderLangCliCheckPresentationOffscreen COMMAND zrlc check --profile raster "${CMAKE_SOURCE_DIR}/Examples/RasterHost/PresentationOffscreen.zrl")
+    set_tests_properties(ZenRenderLangCliCheckPresentationOffscreen PROPERTIES
+        LABELS unit
+        PASS_REGULAR_EXPRESSION "full check passed for pipeline 'PresentationOffscreen' with profile 'raster'")
+
+    add_test(NAME ZenRenderLangCliInspectPresentationOffscreen COMMAND zrlc inspect --profile raster "${CMAKE_SOURCE_DIR}/Examples/RasterHost/PresentationOffscreen.zrl")
+    set_tests_properties(ZenRenderLangCliInspectPresentationOffscreen PROPERTIES
+        LABELS unit
+        PASS_REGULAR_EXPRESSION "Required programs \\(2\\):")
+
+    add_test(NAME ZenRenderLangCliCheckMixedComputeRaster COMMAND zrlc check --profile raster "${CMAKE_SOURCE_DIR}/Examples/RasterHost/MixedComputeRaster.zrl")
+    set_tests_properties(ZenRenderLangCliCheckMixedComputeRaster PROPERTIES
+        LABELS unit
+        PASS_REGULAR_EXPRESSION "full check passed for pipeline 'MixedComputeRaster' with profile 'raster'")
+
+    add_test(NAME ZenRenderLangCliInspectMixedComputeRaster COMMAND zrlc inspect --profile raster "${CMAKE_SOURCE_DIR}/Examples/RasterHost/MixedComputeRaster.zrl")
+    set_tests_properties(ZenRenderLangCliInspectMixedComputeRaster PROPERTIES
+        LABELS unit
+        PASS_REGULAR_EXPRESSION "Authored features \\(2\\):")
+
+    add_test(NAME ZenRenderLangCliCheckUnusedTransientCulled COMMAND zrlc check --profile raster "${CMAKE_SOURCE_DIR}/Examples/RasterHost/UnusedTransientCulled.zrl")
+    set_tests_properties(ZenRenderLangCliCheckUnusedTransientCulled PROPERTIES
+        LABELS unit
+        PASS_REGULAR_EXPRESSION "full check passed for pipeline 'UnusedTransientCulled' with profile 'raster'")
 
     add_test(NAME ZenRenderLangCliCheckComputeReadback COMMAND zrlc check --profile compute "${CMAKE_SOURCE_DIR}/Examples/ComputeHost/ComputeReadback.zrl")
     set_tests_properties(ZenRenderLangCliCheckComputeReadback PROPERTIES
@@ -184,6 +224,30 @@ if(ZRL_BUILD_GPU_TESTS)
             foreach(async_mode IN ITEMS off on)
                 set(test_name "ZenRenderLangComputeTransferGpu.${exec_mode}.async_${async_mode}")
                 add_test(NAME "${test_name}" COMMAND ZenRenderLangComputeTransferGpuTests "--${exec_mode}" --async "${async_mode}")
+                set_tests_properties("${test_name}" PROPERTIES LABELS gpu RUN_SERIAL TRUE)
+            endforeach()
+        endforeach()
+    endif()
+
+    if(TARGET ZenRenderLangRasterHost)
+        add_executable(ZenRenderLangRasterMixedGpuTests RasterMixedGpuTests.cpp)
+        add_dependencies(ZenRenderLangRasterMixedGpuTests ZenRenderLangRasterShaders ZenRenderLangRasterHost)
+        target_link_libraries(ZenRenderLangRasterMixedGpuTests PRIVATE ZenRenderLang::Compiler ZenRender::Features ZenRHI::Vulkan)
+        target_compile_definitions(ZenRenderLangRasterMixedGpuTests PRIVATE
+            ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+            ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp"
+            ZRL_RASTER_SHADER_DIR="${ZRL_RASTER_SHADER_DIR}"
+            ZRL_RASTER_HOST_PATH="$<TARGET_FILE:ZenRenderLangRasterHost>")
+        if(MSVC)
+            target_compile_options(ZenRenderLangRasterMixedGpuTests PRIVATE /W4 /permissive- /utf-8)
+        else()
+            target_compile_options(ZenRenderLangRasterMixedGpuTests PRIVATE -Wall -Wextra)
+        endif()
+
+        foreach(exec_mode IN ITEMS inline threaded)
+            foreach(async_mode IN ITEMS off on)
+                set(test_name "ZenRenderLangRasterMixedGpu.${exec_mode}.async_${async_mode}")
+                add_test(NAME "${test_name}" COMMAND ZenRenderLangRasterMixedGpuTests "--${exec_mode}" --async "${async_mode}")
                 set_tests_properties("${test_name}" PROPERTIES LABELS gpu RUN_SERIAL TRUE)
             endforeach()
         endforeach()

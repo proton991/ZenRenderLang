@@ -39,12 +39,27 @@ enum class ProgramValueScalarKind : uint8_t
     eFloat
 };
 
+enum class FragmentOutputType : uint8_t
+{
+    eFloat = 0,
+    eUInt,
+    eSInt
+};
+
+struct ProgramColorOutputContract
+{
+    uint32_t           location{0u};
+    FragmentOutputType type{FragmentOutputType::eFloat};
+};
+
 struct ProgramBindingContract
 {
     std::string        name;
     ProgramBindingKind kind{ProgramBindingKind::eStorageBuffer};
     bool               readable{true};
     bool               writable{false};
+    // For eSampledTexture: true for combined sampler+texture (sampler2D), false for separate texture2D.
+    bool combinedSampler{true};
     // For eValue / eUniformBuffer scalar bindings: uniform block byte size and required scalar kind.
     uint32_t               valueByteSize{0u};
     ProgramValueScalarKind valueScalarKind{ProgramValueScalarKind::eAny};
@@ -69,6 +84,8 @@ struct ProgramConstraints
 {
     DispatchDomain dispatchDomain{DispatchDomain::e1D};
     bool           boundsChecked{false};
+    // Explicit host guarantee that a fullscreen raster fragment shader writes every pixel without discard/kill.
+    bool guaranteesFullRasterCoverage{false};
     // Optional name of a uint32 scalar value binding that supplies the shader's checked linear element count.
     std::string                          elementCountBinding;
     uint32_t                             defaultElementByteSize{4u};
@@ -79,16 +96,21 @@ struct ProgramConstraints
 // Offline and runtime contract for a host-supplied shader program.
 struct ProgramContract
 {
-    std::string                        name;
-    RHIFlags<RHIShaderStageFlagBits>   stages;
-    DispatchDomain                     dispatchDomain{DispatchDomain::e1D};
-    std::array<uint32_t, 3>            workgroupSize{0u, 0u, 0u};
-    bool                               boundsChecked{false};
-    std::string                        elementCountBinding;
-    uint64_t                           revision{1u};
-    HeapVector<ProgramBindingContract> bindings;
+    std::string                            name;
+    RHIFlags<RHIShaderStageFlagBits>       stages;
+    DispatchDomain                         dispatchDomain{DispatchDomain::e1D};
+    std::array<uint32_t, 3>                workgroupSize{0u, 0u, 0u};
+    bool                                   boundsChecked{false};
+    bool                                   guaranteesFullRasterCoverage{false};
+    std::string                            elementCountBinding;
+    bool                                   hasVertexInputs{false};
+    bool                                   hasColorOutputInfo{false};
+    HeapVector<ProgramColorOutputContract> colorOutputs;
+    uint64_t                               revision{1u};
+    HeapVector<ProgramBindingContract>     bindings;
 
-    const ProgramBindingContract* FindBinding(std::string_view bindingName) const;
+    const ProgramBindingContract*     FindBinding(std::string_view bindingName) const;
+    const ProgramColorOutputContract* FindColorOutput(uint32_t location) const;
 };
 
 struct DeviceLimits
@@ -132,6 +154,16 @@ bool ExtractComputeWorkgroupSizeFromSpirv(std::span<const uint8_t> spirvBytes, s
 bool ExtractStorageImageFormatFromSpirv(std::span<const uint8_t> spirvBytes,
                                         std::string_view         bindingName,
                                         DataFormat&              outFormat);
+
+// Parses fragment SPIR-V OpVariable Output locations and scalar classes (excluding BuiltIns).
+bool ExtractFragmentColorOutputsFromSpirv(std::span<const uint8_t>                spirvBytes,
+                                          HeapVector<ProgramColorOutputContract>& outOutputs);
+
+// Parses vertex SPIR-V OpVariable Input declarations (excluding BuiltIns) to detect vertex attributes.
+bool ExtractVertexHasInputsFromSpirv(std::span<const uint8_t> spirvBytes, bool& outHasInputs);
+
+// Parses fragment SPIR-V for discard/kill/demote/terminate instructions.
+bool ExtractFragmentMayDiscardFromSpirv(std::span<const uint8_t> spirvBytes, bool& outMayDiscard);
 
 // Builds a ProgramContract from a reflected RHIShader while preserving host-declared constraints.
 bool ExtractProgramContractFromShader(std::string_view          name,

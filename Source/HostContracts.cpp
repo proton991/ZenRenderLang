@@ -5,14 +5,25 @@ namespace zen::zrl
 {
 namespace
 {
-constexpr uint32_t kSpirvMagic           = 0x07230203u;
-constexpr uint32_t kSpirvHeaderWords     = 5u;
-constexpr uint32_t kSpirvOpName          = 5u;
-constexpr uint32_t kSpirvOpExecutionMode = 16u;
-constexpr uint32_t kSpirvOpTypeImage     = 25u;
-constexpr uint32_t kSpirvOpTypePointer   = 32u;
-constexpr uint32_t kSpirvOpVariable      = 59u;
-constexpr uint32_t kSpirvExecLocalSize   = 17u;
+constexpr uint32_t kSpirvMagic                 = 0x07230203u;
+constexpr uint32_t kSpirvHeaderWords           = 5u;
+constexpr uint32_t kSpirvOpName                = 5u;
+constexpr uint32_t kSpirvOpExecutionMode       = 16u;
+constexpr uint32_t kSpirvOpTypeInt             = 21u;
+constexpr uint32_t kSpirvOpTypeFloat           = 22u;
+constexpr uint32_t kSpirvOpTypeVector          = 23u;
+constexpr uint32_t kSpirvOpTypeImage           = 25u;
+constexpr uint32_t kSpirvOpTypePointer         = 32u;
+constexpr uint32_t kSpirvOpVariable            = 59u;
+constexpr uint32_t kSpirvOpDecorate            = 71u;
+constexpr uint32_t kSpirvOpDemoteToHelper      = 238u;
+constexpr uint32_t kSpirvOpKill                = 252u;
+constexpr uint32_t kSpirvOpTerminateInvocation = 4416u;
+constexpr uint32_t kSpirvExecLocalSize         = 17u;
+constexpr uint32_t kSpirvStorageInput          = 1u;
+constexpr uint32_t kSpirvStorageOutput         = 3u;
+constexpr uint32_t kSpirvDecorBuiltIn          = 11u;
+constexpr uint32_t kSpirvDecorLocation         = 30u;
 
 uint32_t ReadSpirvWord(const uint8_t* data, size_t wordIndex)
 {
@@ -84,6 +95,20 @@ const ProgramBindingContract* ProgramContract::FindBinding(std::string_view bind
         if (binding.name == bindingName)
         {
             found = &binding;
+            break;
+        }
+    }
+    return found;
+}
+
+const ProgramColorOutputContract* ProgramContract::FindColorOutput(uint32_t location) const
+{
+    const ProgramColorOutputContract* found = nullptr;
+    for (const ProgramColorOutputContract& output : colorOutputs)
+    {
+        if (output.location == location)
+        {
+            found = &output;
             break;
         }
     }
@@ -286,6 +311,288 @@ bool ExtractStorageImageFormatFromSpirv(std::span<const uint8_t> spirvBytes,
     return found;
 }
 
+bool ExtractFragmentColorOutputsFromSpirv(std::span<const uint8_t>                spirvBytes,
+                                          HeapVector<ProgramColorOutputContract>& outOutputs)
+{
+    bool valid = false;
+    outOutputs.clear();
+
+    if (spirvBytes.size() >= kSpirvHeaderWords * sizeof(uint32_t) && (spirvBytes.size() % sizeof(uint32_t)) == 0u)
+    {
+        const size_t wordCount = spirvBytes.size() / sizeof(uint32_t);
+        if (ReadSpirvWord(spirvBytes.data(), 0u) == kSpirvMagic)
+        {
+            struct IdPair
+            {
+                uint32_t id;
+                uint32_t targetId;
+            };
+            struct IdScalar
+            {
+                uint32_t           id;
+                FragmentOutputType type;
+            };
+            struct IdLocation
+            {
+                uint32_t id;
+                uint32_t location;
+            };
+
+            HeapVector<uint32_t>   builtInIds;
+            HeapVector<IdLocation> locations;
+            HeapVector<IdScalar>   scalarTypes;
+            HeapVector<IdPair>     vectorTypes;
+            HeapVector<IdPair>     pointerTypes;
+            HeapVector<IdPair>     outputVars;
+
+            size_t cursor = kSpirvHeaderWords;
+            valid         = true;
+            while (cursor < wordCount)
+            {
+                const uint32_t firstWord = ReadSpirvWord(spirvBytes.data(), cursor);
+                const uint32_t instWords = firstWord >> 16u;
+                const uint32_t opcode    = firstWord & 0xFFFFu;
+                if (instWords == 0u || cursor + instWords > wordCount)
+                {
+                    valid = false;
+                    break;
+                }
+                if (opcode == kSpirvOpDecorate && instWords >= 3u)
+                {
+                    const uint32_t targetId   = ReadSpirvWord(spirvBytes.data(), cursor + 1u);
+                    const uint32_t decoration = ReadSpirvWord(spirvBytes.data(), cursor + 2u);
+                    if (decoration == kSpirvDecorBuiltIn)
+                    {
+                        builtInIds.push_back(targetId);
+                    }
+                    else if (decoration == kSpirvDecorLocation && instWords >= 4u)
+                    {
+                        const uint32_t loc = ReadSpirvWord(spirvBytes.data(), cursor + 3u);
+                        locations.push_back({targetId, loc});
+                    }
+                }
+                else if (opcode == kSpirvOpTypeFloat && instWords >= 3u)
+                {
+                    scalarTypes.push_back({ReadSpirvWord(spirvBytes.data(), cursor + 1u), FragmentOutputType::eFloat});
+                }
+                else if (opcode == kSpirvOpTypeInt && instWords >= 4u)
+                {
+                    const uint32_t resultId   = ReadSpirvWord(spirvBytes.data(), cursor + 1u);
+                    const uint32_t signedness = ReadSpirvWord(spirvBytes.data(), cursor + 3u);
+                    scalarTypes.push_back({resultId, signedness == 0u ? FragmentOutputType::eUInt : FragmentOutputType::eSInt});
+                }
+                else if (opcode == kSpirvOpTypeVector && instWords >= 4u)
+                {
+                    vectorTypes.push_back(
+                        {ReadSpirvWord(spirvBytes.data(), cursor + 1u), ReadSpirvWord(spirvBytes.data(), cursor + 2u)});
+                }
+                else if (opcode == kSpirvOpTypePointer && instWords >= 4u)
+                {
+                    pointerTypes.push_back(
+                        {ReadSpirvWord(spirvBytes.data(), cursor + 1u), ReadSpirvWord(spirvBytes.data(), cursor + 3u)});
+                }
+                else if (opcode == kSpirvOpVariable && instWords >= 4u)
+                {
+                    const uint32_t ptrTypeId    = ReadSpirvWord(spirvBytes.data(), cursor + 1u);
+                    const uint32_t varId        = ReadSpirvWord(spirvBytes.data(), cursor + 2u);
+                    const uint32_t storageClass = ReadSpirvWord(spirvBytes.data(), cursor + 3u);
+                    if (storageClass == kSpirvStorageOutput)
+                    {
+                        outputVars.push_back({varId, ptrTypeId});
+                    }
+                }
+                cursor += instWords;
+            }
+
+            if (valid)
+            {
+                for (const IdPair& var : outputVars)
+                {
+                    bool isBuiltIn = false;
+                    for (const uint32_t bid : builtInIds)
+                    {
+                        if (bid == var.id)
+                        {
+                            isBuiltIn = true;
+                            break;
+                        }
+                    }
+                    if (isBuiltIn)
+                    {
+                        continue;
+                    }
+
+                    bool     hasLoc = false;
+                    uint32_t loc    = 0u;
+                    for (const IdLocation& l : locations)
+                    {
+                        if (l.id == var.id)
+                        {
+                            hasLoc = true;
+                            loc    = l.location;
+                            break;
+                        }
+                    }
+                    if (!hasLoc)
+                    {
+                        continue;
+                    }
+
+                    uint32_t pointeeId = 0u;
+                    for (const IdPair& ptr : pointerTypes)
+                    {
+                        if (ptr.id == var.targetId)
+                        {
+                            pointeeId = ptr.targetId;
+                            break;
+                        }
+                    }
+                    uint32_t elemTypeId = pointeeId;
+                    for (const IdPair& vec : vectorTypes)
+                    {
+                        if (vec.id == pointeeId)
+                        {
+                            elemTypeId = vec.targetId;
+                            break;
+                        }
+                    }
+
+                    FragmentOutputType outType = FragmentOutputType::eFloat;
+                    for (const IdScalar& sc : scalarTypes)
+                    {
+                        if (sc.id == elemTypeId)
+                        {
+                            outType = sc.type;
+                            break;
+                        }
+                    }
+
+                    bool exists = false;
+                    for (const ProgramColorOutputContract& existing : outOutputs)
+                    {
+                        if (existing.location == loc)
+                        {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists)
+                    {
+                        outOutputs.push_back({loc, outType});
+                    }
+                }
+            }
+        }
+    }
+
+    return valid;
+}
+
+bool ExtractVertexHasInputsFromSpirv(std::span<const uint8_t> spirvBytes, bool& outHasInputs)
+{
+    bool valid   = false;
+    outHasInputs = false;
+
+    if (spirvBytes.size() >= kSpirvHeaderWords * sizeof(uint32_t) && (spirvBytes.size() % sizeof(uint32_t)) == 0u)
+    {
+        const size_t wordCount = spirvBytes.size() / sizeof(uint32_t);
+        if (ReadSpirvWord(spirvBytes.data(), 0u) == kSpirvMagic)
+        {
+            HeapVector<uint32_t> builtInIds;
+            HeapVector<uint32_t> inputVarIds;
+            size_t               cursor = kSpirvHeaderWords;
+            valid                       = true;
+            while (cursor < wordCount)
+            {
+                const uint32_t firstWord = ReadSpirvWord(spirvBytes.data(), cursor);
+                const uint32_t instWords = firstWord >> 16u;
+                const uint32_t opcode    = firstWord & 0xFFFFu;
+                if (instWords == 0u || cursor + instWords > wordCount)
+                {
+                    valid = false;
+                    break;
+                }
+                if (opcode == kSpirvOpDecorate && instWords >= 3u)
+                {
+                    const uint32_t targetId   = ReadSpirvWord(spirvBytes.data(), cursor + 1u);
+                    const uint32_t decoration = ReadSpirvWord(spirvBytes.data(), cursor + 2u);
+                    if (decoration == kSpirvDecorBuiltIn)
+                    {
+                        builtInIds.push_back(targetId);
+                    }
+                }
+                else if (opcode == kSpirvOpVariable && instWords >= 4u)
+                {
+                    const uint32_t varId        = ReadSpirvWord(spirvBytes.data(), cursor + 2u);
+                    const uint32_t storageClass = ReadSpirvWord(spirvBytes.data(), cursor + 3u);
+                    if (storageClass == kSpirvStorageInput)
+                    {
+                        inputVarIds.push_back(varId);
+                    }
+                }
+                cursor += instWords;
+            }
+
+            if (valid)
+            {
+                for (const uint32_t varId : inputVarIds)
+                {
+                    bool isBuiltIn = false;
+                    for (const uint32_t bid : builtInIds)
+                    {
+                        if (bid == varId)
+                        {
+                            isBuiltIn = true;
+                            break;
+                        }
+                    }
+                    if (!isBuiltIn)
+                    {
+                        outHasInputs = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    return valid;
+}
+
+bool ExtractFragmentMayDiscardFromSpirv(std::span<const uint8_t> spirvBytes, bool& outMayDiscard)
+{
+    bool valid    = false;
+    outMayDiscard = false;
+
+    if (spirvBytes.size() >= kSpirvHeaderWords * sizeof(uint32_t) && (spirvBytes.size() % sizeof(uint32_t)) == 0u)
+    {
+        const size_t wordCount = spirvBytes.size() / sizeof(uint32_t);
+        if (ReadSpirvWord(spirvBytes.data(), 0u) == kSpirvMagic)
+        {
+            size_t cursor = kSpirvHeaderWords;
+            valid         = true;
+            while (cursor < wordCount)
+            {
+                const uint32_t firstWord = ReadSpirvWord(spirvBytes.data(), cursor);
+                const uint32_t instWords = firstWord >> 16u;
+                const uint32_t opcode    = firstWord & 0xFFFFu;
+                if (instWords == 0u || cursor + instWords > wordCount)
+                {
+                    valid = false;
+                    break;
+                }
+                if (opcode == kSpirvOpKill || opcode == kSpirvOpDemoteToHelper || opcode == kSpirvOpTerminateInvocation)
+                {
+                    outMayDiscard = true;
+                }
+                cursor += instWords;
+            }
+        }
+    }
+
+    return valid;
+}
+
 bool ExtractProgramContractFromShader(std::string_view          name,
                                       const RHIShader&          shader,
                                       const ProgramConstraints& constraints,
@@ -297,12 +604,13 @@ bool ExtractProgramContractFromShader(std::string_view          name,
     const RHIShaderResourceDescriptorTable* srdTable = shader.GetSRDTable();
     if (srdTable != nullptr && !shader.GetStageFlags().IsEmpty())
     {
-        outContract.name                = std::string(name);
-        outContract.stages              = shader.GetStageFlags();
-        outContract.dispatchDomain      = constraints.dispatchDomain;
-        outContract.boundsChecked       = constraints.boundsChecked;
-        outContract.elementCountBinding = constraints.elementCountBinding;
-        outContract.revision            = constraints.revision;
+        outContract.name                         = std::string(name);
+        outContract.stages                       = shader.GetStageFlags();
+        outContract.dispatchDomain               = constraints.dispatchDomain;
+        outContract.boundsChecked                = constraints.boundsChecked;
+        outContract.guaranteesFullRasterCoverage = constraints.guaranteesFullRasterCoverage;
+        outContract.elementCountBinding          = constraints.elementCountBinding;
+        outContract.revision                     = constraints.revision;
 
         std::span<const uint8_t> computeSpirv;
         if (shader.GetModules().HasShaderStage(RHIShaderStage::eCompute))
@@ -314,8 +622,38 @@ bool ExtractProgramContractFromShader(std::string_view          name,
                 outContract.workgroupSize = localSize;
             }
         }
-
+        if (shader.GetModules().HasShaderStage(RHIShaderStage::eVertex))
+        {
+            const RHIShaderCreateInfo createInfo = shader.GetCreateInfo();
+            if (createInfo.reflection.has_value() && !createInfo.reflection->vertexInputAttributes.empty())
+            {
+                outContract.hasVertexInputs = true;
+            }
+            else
+            {
+                bool hasInputs = false;
+                if (ExtractVertexHasInputsFromSpirv(shader.GetModules().GetStageSPIRV(RHIShaderStage::eVertex), hasInputs))
+                {
+                    outContract.hasVertexInputs = hasInputs;
+                }
+            }
+        }
         bool validDescriptors = true;
+        if (shader.GetModules().HasShaderStage(RHIShaderStage::eFragment))
+        {
+            const std::span<const uint8_t> fragSpirv = shader.GetModules().GetStageSPIRV(RHIShaderStage::eFragment);
+            if (ExtractFragmentColorOutputsFromSpirv(fragSpirv, outContract.colorOutputs))
+            {
+                outContract.hasColorOutputInfo = true;
+            }
+            bool fragMayDiscard = false;
+            if (!ExtractFragmentMayDiscardFromSpirv(fragSpirv, fragMayDiscard)
+                || (constraints.guaranteesFullRasterCoverage && fragMayDiscard))
+            {
+                validDescriptors = false;
+            }
+        }
+
         for (const std::vector<RHIShaderResourceDescriptor>& setDescs : *srdTable)
         {
             for (const RHIShaderResourceDescriptor& srd : setDescs)
@@ -349,7 +687,13 @@ bool ExtractProgramContractFromShader(std::string_view          name,
                         }
                         break;
                     case RHIShaderResourceType::eSamplerWithTexture:
-                    case RHIShaderResourceType::eTexture: binding.kind = ProgramBindingKind::eSampledTexture; break;
+                        binding.kind            = ProgramBindingKind::eSampledTexture;
+                        binding.combinedSampler = true;
+                        break;
+                    case RHIShaderResourceType::eTexture:
+                        binding.kind            = ProgramBindingKind::eSampledTexture;
+                        binding.combinedSampler = false;
+                        break;
                     case RHIShaderResourceType::eSampler: binding.kind = ProgramBindingKind::eSampler; break;
                     default: validDescriptors = false; break;
                 }

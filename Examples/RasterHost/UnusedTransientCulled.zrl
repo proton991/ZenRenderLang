@@ -1,0 +1,84 @@
+// Demonstrates pass-level and feature-level culling of unused transient resources
+// when all effects allow culling.
+
+import "MixedComputeRaster.zrl";
+
+feature ComputeFillWithUnusedTransient
+{
+    input  width:  uint32;
+    input  height: uint32;
+    input  bias:   uint32;
+    output color:  texture<R8G8B8A8UNORM>;
+    allow_culling;
+
+    transient filled: texture
+    {
+        format: R8G8B8A8UNORM;
+        extent: (width, height);
+        usage:  [Storage, Sampled, TransferSrc];
+    };
+
+    transient unusedScratch: texture
+    {
+        format: R8G8B8A8UNORM;
+        extent: (width, height);
+        usage:  [ColorAttachment, Sampled];
+    };
+
+    version filledWritten = next(filled);
+    version unusedWritten = next(unusedScratch);
+
+    pass Fill: compute
+    {
+        program: "FillImageGuarded";
+        allow_culling;
+        bind storage_image("OutImage") = filledWritten full_write;
+        bind value("BiasParams")       = bias;
+        dispatch(ceil_div(width, 8), ceil_div(height, 8), 1)
+            workgroup(8, 8, 1);
+    }
+
+    pass DeadGradient: raster
+    {
+        program: "Gradient";
+        allow_culling;
+        color_attachment(slot: 0, target: unusedWritten, load: clear, store: store);
+        viewport(0, 0, width, height);
+        draw_fullscreen;
+    }
+
+    output color = filledWritten;
+}
+
+pipeline UnusedTransientCulled
+{
+    input width:  uint32;
+    input height: uint32;
+    input bias:   uint32;
+    input target: image;
+
+    step Fill: ComputeFillWithUnusedTransient
+    {
+        width  = width;
+        height = height;
+        bias   = bias;
+    }
+
+    step UnusedBranch: SampledComposite
+    {
+        source = Fill.color;
+    }
+
+    step LiveComposite: SampledComposite
+    {
+        source = Fill.color;
+    }
+
+    step Copy: CopyTexture
+    {
+        source = LiveComposite.color;
+        target = target;
+    }
+
+    result Copy.color;
+}

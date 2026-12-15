@@ -177,9 +177,9 @@ Execute in order. Each milestone is a reviewable change. Commit or otherwise ide
 
 ### M5 · Implement raster and mixed workloads
 
-- [ ] Support a full-screen draw, external shaders, sampler binding and checked attachment state. Exercise the gradient and composite stages from [Presentation](../../ZenEngine/ZenRender/Example/Presentation.cpp) against an offscreen imported image.
-- [ ] Compose an authored compute producer, a sampled raster consumer and a native feature in a single graph. Exercise a non-square, odd-sized target, resize, an optional bypass and two independent instances. Check actual resource formats and read/write coverage.
-- [ ] Reject invalid load from undefined contents, incompatible extent or format, missing sampler and disagreement with reflection. Ensure a transient with no live consumer is culled when all effects allow it.
+- [x] Support a full-screen draw, external shaders, sampler binding and checked attachment state. Exercise the gradient and composite stages from [Presentation](../../ZenEngine/ZenRender/Example/Presentation.cpp) against an offscreen imported image.
+- [x] Compose an authored compute producer, a sampled raster consumer and a native feature in a single graph. Exercise a non-square, odd-sized target, resize, an optional bypass and two independent instances. Check actual resource formats and read/write coverage.
+- [x] Reject invalid load from undefined contents, incompatible extent or format, missing sampler and disagreement with reflection. Ensure a transient with no live consumer is culled when all effects allow it.
 
 **Review gate** — Compare the entire image with a native reference and inspect resource dependencies across pass kinds. Verify there is no extra frame submission, staging copy or global wait introduced by composition. A test-only readback may follow the measured workload.
 

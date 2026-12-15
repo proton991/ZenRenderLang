@@ -509,7 +509,8 @@ bool RunM4GpuSuite(RHIExecutionMode requestedMode, bool requestedAsync)
                 }
             )";
             const CompileResult m4Lib    = compiler.CompileFeatureLibrary({"m4_lib.zrl", m4LibSrc}, hostRegistry, gpuOpts);
-            ok = Expect(!lib.Succeeded(), "Spec/04 full library compile cleanly rejects M5 raster feature")
+            ok = Expect(!lib.Succeeded(),
+                        "Spec/04 full library compile rejects unregistered raster programs under compute-only contract")
               && Expect(m4Lib.Succeeded() && m4Lib.candidate.registry.Find("NativeCallablePattern") != nullptr,
                         "2. Compiled M4 feature library into candidate registry");
             if (ok)

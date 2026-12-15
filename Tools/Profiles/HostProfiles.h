@@ -27,7 +27,15 @@ bool RegisterTwoViewsProfile(rc::RenderFeatureRegistry& registry, std::string& o
 //             "AddOffsetGuarded" (guarded 64x1x1 + Params + OffsetParams), "FillImageGuarded" (guarded 8x8x1 + Params)
 bool RegisterComputeProfile(rc::RenderFeatureRegistry& registry, HostContract& outHostContract, std::string& outError);
 
-// Resolves a named CLI/test profile ("minimal", "two-views", "compute", "compute-readback", and optionally "stock").
+// Registers the M5 Raster & Mixed host profile (offline CPU metadata + samplers + compute/raster contracts):
+// - Includes compute/transfer host types and native CopyTexture / TextureInput
+// - Programs: "Gradient", "Composite", "CompositeFullscreen", "GenerateGradient", "FillImageGuarded",
+//             plus M4 compute programs ("WritePattern", "WritePatternGuarded", "AddOffsetGuarded")
+// - Samplers: "LinearClamp", "NearestClamp"
+bool RegisterRasterProfile(rc::RenderFeatureRegistry& registry, HostContract& outHostContract, std::string& outError);
+
+// Resolves a named CLI/test profile ("minimal", "two-views", "compute", "compute-readback", "raster", "mixed",
+// "presentation", and optionally "stock").
 bool BuildHostProfileRegistry(std::string_view           profileName,
                               rc::RenderFeatureRegistry& outRegistry,
                               std::string&               outCanonicalName,

@@ -1,0 +1,120 @@
+// Mixed compute (FillImageGuarded) -> sampled fullscreen raster (Composite) ->
+// native CopyTexture pipeline with two independent chain instances and optional
+// per-chain raster bypass.
+
+feature ComputeFillImage
+{
+    input  width:  uint32;
+    input  height: uint32;
+    input  bias:   uint32;
+    output color:  texture<R8G8B8A8UNORM>;
+    allow_culling;
+
+    transient filled: texture
+    {
+        format: R8G8B8A8UNORM;
+        extent: (width, height);
+        usage:  [Storage, Sampled, TransferSrc];
+    };
+
+    version filledWritten = next(filled);
+
+    pass Fill: compute
+    {
+        program: "FillImageGuarded";
+        allow_culling;
+        bind storage_image("OutImage") = filledWritten full_write;
+        bind value("BiasParams")       = bias;
+        dispatch(ceil_div(width, 8), ceil_div(height, 8), 1)
+            workgroup(8, 8, 1);
+    }
+
+    output color = filledWritten;
+}
+
+feature SampledComposite
+{
+    input  source: texture<R8G8B8A8UNORM>;
+    output color:  texture<R8G8B8A8UNORM>;
+    allow_culling;
+
+    transient composited: texture
+    {
+        format: source.format;
+        extent: (source.width, source.height);
+        usage:  [ColorAttachment, Sampled, TransferSrc];
+    };
+
+    version compositedWritten = next(composited);
+
+    pass Composite: raster
+    {
+        program: "Composite";
+        allow_culling;
+        color_attachment(slot: 0, target: compositedWritten, load: clear, store: store);
+        viewport(0, 0, source.width, source.height);
+        bind sampled_texture("gradient") = ("LinearClamp", source);
+        draw_fullscreen;
+    }
+
+    output color = compositedWritten;
+}
+
+pipeline MixedComputeRaster
+{
+    input width:            uint32;
+    input height:           uint32;
+    input biasA:            uint32;
+    input biasB:            uint32;
+    input enableCompositeA: bool;
+    input enableCompositeB: bool;
+    input targetA:          image;
+    input targetB:          image;
+
+    step FillA: ComputeFillImage
+    {
+        width  = width;
+        height = height;
+        bias   = biasA;
+    }
+
+    step CompositeA: SampledComposite when enableCompositeA
+    {
+        source = FillA.color;
+        bypass
+        {
+            color = FillA.color;
+        }
+    }
+
+    step CopyA: CopyTexture
+    {
+        source = CompositeA.color;
+        target = targetA;
+    }
+
+    step FillB: ComputeFillImage
+    {
+        width  = width;
+        height = height;
+        bias   = biasB;
+    }
+
+    step CompositeB: SampledComposite when enableCompositeB
+    {
+        source = FillB.color;
+        bypass
+        {
+            color = FillB.color;
+        }
+    }
+
+    step CopyB: CopyTexture
+    {
+        source = CompositeB.color;
+        target = targetB;
+    }
+
+    result CopyA.color;
+    result CopyB.color;
+}

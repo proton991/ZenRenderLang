@@ -1,0 +1,53 @@
+// Offscreen Presentation.cpp equivalent: fullscreen Gradient pass into a transient
+// texture followed by fullscreen Composite pass sampling that transient into an
+// offscreen imported host image.
+
+feature PresentationStages
+{
+    input  target: image;
+    output color:  texture<R8G8B8A8UNORM>;
+
+    import dst = texture(target, contents: undefined);
+
+    transient gradientTex: texture
+    {
+        format: dst.format;
+        extent: (dst.width, dst.height);
+        usage:  [ColorAttachment, Sampled];
+    };
+
+    version gradientWritten = next(gradientTex);
+    version dstWritten      = next(dst);
+
+    pass Gradient: raster
+    {
+        program: "Gradient";
+        allow_culling;
+        color_attachment(slot: 0, target: gradientWritten, load: clear, store: store);
+        viewport(0, 0, dst.width, dst.height);
+        draw_fullscreen;
+    }
+
+    pass Composite: raster
+    {
+        program: "Composite";
+        color_attachment(slot: 0, target: dstWritten, load: clear, store: store);
+        viewport(0, 0, dst.width, dst.height);
+        bind sampled_texture("gradient") = ("LinearClamp", gradientWritten);
+        draw_fullscreen;
+    }
+
+    output color = dstWritten;
+}
+
+pipeline PresentationOffscreen
+{
+    input target: image;
+
+    step Present: PresentationStages
+    {
+        target = target;
+    }
+
+    result Present.color;
+}

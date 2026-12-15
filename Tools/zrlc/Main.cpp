@@ -43,11 +43,12 @@ void PrintUsage()
                 "Usage:\n"
                 "  zrlc --version\n"
                 "  zrlc --help\n"
-                "  zrlc check [--syntax-only | --binary] [--profile <minimal|two-views|compute|stock>] [--entry <pipeline>]\n"
+                "  zrlc check [--syntax-only | --binary] [--profile <minimal|two-views|compute|raster|stock>] [--entry "
+                "<pipeline>]\n"
                 "             [-I <dir> | --import-root <dir>]... [--capability <name>]... <file>\n"
-                "  zrlc build [--profile <minimal|two-views|compute|stock>] [--entry <pipeline>]\n"
+                "  zrlc build [--profile <minimal|two-views|compute|raster|stock>] [--entry <pipeline>]\n"
                 "             [-I <dir> | --import-root <dir>]... [--capability <name>]... <file.zrl> -o <out.zenpipeline>\n"
-                "  zrlc inspect [--binary] [--profile <minimal|two-views|compute|stock>] [--entry <pipeline>]\n"
+                "  zrlc inspect [--binary] [--profile <minimal|two-views|compute|raster|stock>] [--entry <pipeline>]\n"
                 "               [-I <dir> | --import-root <dir>]... [--capability <name>]... <file>\n",
                 static_cast<int>(zen::zrl::kVersionString.size()), zen::zrl::kVersionString.data());
 }

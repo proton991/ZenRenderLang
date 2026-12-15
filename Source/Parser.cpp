@@ -1678,9 +1678,10 @@ private:
 
                 if (bodyOk && Match(TokenKind::eComma))
                 {
-                    if (Match(TokenKind::eKwFullWrite))
+                    if (Current().kind == TokenKind::eKwFullWrite)
                     {
-                        outAttach.fullWrite = true;
+                        outAttach.fullWrite     = true;
+                        outAttach.fullWriteSpan = Advance().span;
                     }
                     else
                     {

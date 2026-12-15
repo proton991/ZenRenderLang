@@ -14,10 +14,11 @@
 | --- | --- |
 | `Include/ZenRenderLang/` | Public C++20 headers for `ZenRenderLang::Compiler` (`zen::zrl`) |
 | `Source/` | Handwritten compiler implementation (links only `ZenRender::Renderer`) |
-| `Tools/Profiles/` | Shared host profiles (`minimal`/`two-views`, `compute`, optional `stock`) for CLI and tests |
+| `Tools/Profiles/` | Shared host profiles (`minimal`/`two-views`, `compute`, `raster`, optional `stock`) for CLI and tests |
 | `Tools/zrlc/` | Command-line driver `zrlc` (`check`, `build`, `inspect`) |
 | `Examples/Spec/` | Four worked `.zrl` design examples from the specification |
 | `Examples/ComputeHost/` | Fixed GPU compute/transfer host (`ZenRenderLangComputeHost`) loading arbitrary `.zrl` files at runtime |
+| `Examples/RasterHost/` | Fixed GPU raster/mixed host (`ZenRenderLangRasterHost`) loading offscreen fullscreen raster & mixed `.zrl` files |
 | `Examples/MinimalConsumer/` | CPU-only consumer proving public header linkage without Editor or RenderCore |
 | `Tests/` | Unit tests (`unit`) and GPU tests (`gpu`) via CTest |
 | `CMake/` | CMake package configuration templates |

@@ -750,13 +750,28 @@ bool TestAllM4NegativeCases()
                                               "Negative: allow_culling on feature writing imported resource rejected with ZRL5028");
     }
 
-    // 13. M5 raster and M6 history cleanly rejected in M4 lowering (ZRL5002 / ZRL5003)
+    // 13. Compute-only contract rejects unregistered raster programs in Spec/04 (ZRL5010) and M6 history (ZRL5003)
     {
         const CompileResult rSpec04 =
             compiler.CompileFile(ZRL_SOURCE_DIR "/Examples/Spec/04_two_pass_effect.zrl", registry, {}, opts);
-        ok = ok
-          && Expect(!rSpec04.Succeeded() && HasDiagnostic(rSpec04, "ZRL5002"),
-                    "Negative: M5 raster pass in Spec/04 TwoPassDemo cleanly rejected with ZRL5002 in M4");
+        ok                        = ok
+                                 && Expect(!rSpec04.Succeeded() && HasDiagnostic(rSpec04, "ZRL5010"),
+                                           "Negative: Spec/04 TwoPassDemo rejects unregistered raster programs under compute-only profile");
+
+        const CompileResult rHist = CompileSnippet(compiler, registry, opts, "m6_history.zrl", R"(
+            feature HistFeat {
+                input target: image;
+                output color: texture;
+                import dst = texture(target, contents: undefined);
+                history h: texture { format: R8G8B8A8UNORM; extent: (16, 16); usage: [Storage, Sampled]; };
+                version dstW = next(dst);
+                output color = dstW;
+            }
+            pipeline P { input target: image; step S: HistFeat { target = target; } result S.color; }
+        )");
+        ok                        = ok
+                                 && Expect(!rHist.Succeeded() && HasDiagnostic(rHist, "ZRL5003"),
+                                           "Negative: M6 history resource still cleanly rejected with ZRL5003");
     }
 
     // 14. Value binding layout byte size mismatch (e.g. 32-byte uniform block vs 4-byte scalar, ZRL5034)

@@ -118,6 +118,7 @@ if(ZRL_BUILD_EXAMPLES)
     add_subdirectory(Examples/MinimalConsumer)
     if(ZRL_BUILD_GPU_TESTS AND TARGET ZenRHI::Vulkan)
         add_subdirectory(Examples/ComputeHost)
+        add_subdirectory(Examples/RasterHost)
     endif()
 endif()
 

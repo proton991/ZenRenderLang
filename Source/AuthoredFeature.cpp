@@ -44,15 +44,6 @@ public:
                              "History resource '" + hist.name.name + "' is not implemented until M6", m_feat.name.name,
                              hist.name.name);
         }
-        for (const AstPassDecl& pass : m_feat.passes)
-        {
-            if (pass.kind == AstPassKind::eRaster)
-            {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5002", pass.kindSpan,
-                                 "Raster pass '" + pass.name.name + "' is not implemented until M5",
-                                 m_feat.name.name + "/" + pass.name.name);
-            }
-        }
 
         if (!m_sink.HasErrors())
         {
@@ -1029,13 +1020,18 @@ private:
 
             if (astPass.kind == AstPassKind::eCompute)
             {
-                cPass.isTransfer = false;
+                cPass.kind = CompiledPassKind::eCompute;
                 CompileComputePass(astPass, pIdx, passPath, cPass, outPrograms, outDeferred);
             }
             else if (astPass.kind == AstPassKind::eTransfer)
             {
-                cPass.isTransfer = true;
+                cPass.kind = CompiledPassKind::eTransfer;
                 CompileTransferPass(astPass, pIdx, passPath, cPass);
+            }
+            else if (astPass.kind == AstPassKind::eRaster)
+            {
+                cPass.kind = CompiledPassKind::eRaster;
+                CompileRasterPass(astPass, pIdx, passPath, cPass, outPrograms, outDeferred);
             }
 
             m_desc->passes.push_back(std::move(cPass));
@@ -1104,6 +1100,29 @@ private:
         HeapVector<bool>   boundAllocWritable;
         bool               staticElemCountKnown = false;
         uint64_t           staticElemCount      = 0u;
+        CompilePassShaderBindings(astPass, contract, passIdx, passPath, false, outPass, boundAllocs, boundAllocWritable,
+                                  staticElemCountKnown, staticElemCount, outDeferred);
+
+        if (astPass.dispatches.size() == 1u)
+        {
+            CompileComputeDispatch(astPass.dispatches[0], contract, passPath, staticElemCountKnown, staticElemCount, outPass);
+        }
+    }
+
+    void CompilePassShaderBindings(const AstPassDecl&       astPass,
+                                   const ProgramContract*   contract,
+                                   size_t                   passIdx,
+                                   std::string_view         passPath,
+                                   bool                     isRaster,
+                                   CompiledPass&            outPass,
+                                   HeapVector<size_t>&      boundAllocs,
+                                   HeapVector<bool>&        boundAllocWritable,
+                                   bool&                    outStaticElemCountKnown,
+                                   uint64_t&                outStaticElemCount,
+                                   HeapVector<std::string>& outDeferred)
+    {
+        outStaticElemCountKnown = false;
+        outStaticElemCount      = 0u;
 
         for (const AstBindStmt& bind : astPass.binds)
         {
@@ -1111,6 +1130,16 @@ private:
             cb.glslName  = NameID(bind.glslName.value);
             cb.kind      = bind.kind;
             cb.fullWrite = bind.fullWrite;
+            if (isRaster && (bind.kind == ProgramBindingKind::eStorageBuffer || bind.kind == ProgramBindingKind::eStorageImage))
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.kindSpan,
+                                 "Storage binding '" + bind.glslName.value
+                                     + "' is not supported in v1 fullscreen raster passes",
+                                 passPath, bind.glslName.value);
+                outPass.binds.push_back(std::move(cb));
+                continue;
+            }
+
             const ProgramBindingContract* contractBind =
                 (contract != nullptr) ? contract->FindBinding(bind.glslName.value) : nullptr;
 
@@ -1131,7 +1160,8 @@ private:
                     cb.elementByteSize     = contractBind->elementByteSize > 0u ? contractBind->elementByteSize : 4u;
                     cb.requiredScalarKind  = contractBind->valueScalarKind;
                     cb.requiredImageFormat = contractBind->storageImageFormat;
-                    if (!contract->elementCountBinding.empty() && bind.glslName.value == contract->elementCountBinding)
+                    if (!isRaster && !contract->elementCountBinding.empty()
+                        && bind.glslName.value == contract->elementCountBinding)
                     {
                         cb.requiredScalarKind = ProgramValueScalarKind::eUInt32;
                     }
@@ -1163,24 +1193,24 @@ private:
                         cb.valueByteSize = 4u;
                         EvalValue ev;
                         bool      isDyn = false;
-                        if (EvaluateStaticExpr(cb.valueExpr, bind.span, passPath, ev, isDyn) && !isDyn && contract != nullptr
-                            && !contract->elementCountBinding.empty() && bind.glslName.value == contract->elementCountBinding
-                            && ev.type == ExprValueType::eUInt)
+                        if (EvaluateStaticExpr(cb.valueExpr, bind.span, passPath, ev, isDyn) && !isDyn && !isRaster
+                            && contract != nullptr && !contract->elementCountBinding.empty()
+                            && bind.glslName.value == contract->elementCountBinding && ev.type == ExprValueType::eUInt)
                         {
-                            staticElemCountKnown = true;
-                            staticElemCount      = ev.uintVal;
+                            outStaticElemCountKnown = true;
+                            outStaticElemCount      = ev.uintVal;
                         }
                     }
                 }
                 if (contractBind != nullptr
-                    && !BindingKindMatchesContract(bind.kind, *contractBind, cb.valueType, cb.valueByteSize))
+                    && !BindingKindMatchesContract(bind.kind, false, *contractBind, cb.valueType, cb.valueByteSize))
                 {
                     m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.span,
                                      "Value binding '" + bind.glslName.value
                                          + "' scalar type or byte layout disagrees with shader program contract",
                                      passPath, bind.glslName.value);
                 }
-                if (contract != nullptr && !contract->elementCountBinding.empty()
+                if (!isRaster && contract != nullptr && !contract->elementCountBinding.empty()
                     && bind.glslName.value == contract->elementCountBinding)
                 {
                     outPass.elementCountBindIndex = outPass.binds.size();
@@ -1201,15 +1231,32 @@ private:
                 }
                 cb.samplerName = NameID(bind.samplerName.value);
                 cb.hasSampler  = true;
-                if (!m_host.samplers.empty() && !m_host.HasSampler(bind.samplerName.value))
+                if (contractBind != nullptr
+                    && !BindingKindMatchesContract(bind.kind, true, *contractBind, ExprValueType::eInvalid, 0u))
                 {
-                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5033", bind.samplerName.span,
-                                     "Unknown host sampler '" + bind.samplerName.value + "'", passPath, bind.glslName.value);
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.kindSpan,
+                                     "Binding '" + bind.glslName.value + "' kind disagrees with shader program contract",
+                                     passPath, bind.glslName.value);
+                }
+                if (!m_host.HasSampler(bind.samplerName.value))
+                {
+                    if (m_host.requireProgramContracts || !m_host.samplers.empty())
+                    {
+                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5033", bind.samplerName.span,
+                                         "Unknown or missing host sampler '" + bind.samplerName.value + "'", passPath,
+                                         bind.glslName.value);
+                    }
+                    else
+                    {
+                        AddUniqueString(outDeferred,
+                                        "Host sampler '" + bind.samplerName.value + "' deferred to device binding");
+                    }
                 }
             }
             else
             {
-                CompileResourceComputeBind(astPass, bind, contractBind, passIdx, passPath, cb, boundAllocs, boundAllocWritable);
+                CompileResourceComputeBind(astPass, bind, contractBind, passIdx, passPath, cb, boundAllocs, boundAllocWritable,
+                                           outDeferred);
             }
 
             outPass.binds.push_back(std::move(cb));
@@ -1231,16 +1278,12 @@ private:
                 if (!found)
                 {
                     m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5032", astPass.span,
-                                     "Compute pass '" + astPass.name.name + "' is missing required shader binding '"
-                                         + required.name + "' for program '" + contract->name + "'",
+                                     std::string(isRaster ? "Raster" : "Compute") + " pass '" + astPass.name.name
+                                         + "' is missing required shader binding '" + required.name + "' for program '"
+                                         + contract->name + "'",
                                      passPath, required.name);
                 }
             }
-        }
-
-        if (astPass.dispatches.size() == 1u)
-        {
-            CompileComputeDispatch(astPass.dispatches[0], contract, passPath, staticElemCountKnown, staticElemCount, outPass);
         }
     }
 
@@ -1251,7 +1294,8 @@ private:
                                     std::string_view              passPath,
                                     CompiledComputeBind&          cb,
                                     HeapVector<size_t>&           boundAllocs,
-                                    HeapVector<bool>&             boundAllocWritable)
+                                    HeapVector<bool>&             boundAllocWritable,
+                                    HeapVector<std::string>&      outDeferred)
     {
         if (bind.resourceRef.qualifier != AstResourceQualifier::eNone)
         {
@@ -1264,11 +1308,33 @@ private:
             {
                 cb.samplerName = NameID(bind.samplerName.value);
                 cb.hasSampler  = true;
-                if (!m_host.samplers.empty() && !m_host.HasSampler(bind.samplerName.value))
+                if (bind.samplerName.value.empty())
                 {
                     m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5033", bind.samplerName.span,
-                                     "Unknown host sampler '" + bind.samplerName.value + "'", passPath, bind.glslName.value);
+                                     "Empty host sampler name in sampled_texture binding '" + bind.glslName.value + "'",
+                                     passPath, bind.glslName.value);
                 }
+                else if (!m_host.HasSampler(bind.samplerName.value))
+                {
+                    if (m_host.requireProgramContracts || !m_host.samplers.empty())
+                    {
+                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5033", bind.samplerName.span,
+                                         "Unknown or missing host sampler '" + bind.samplerName.value + "'", passPath,
+                                         bind.glslName.value);
+                    }
+                    else
+                    {
+                        AddUniqueString(outDeferred,
+                                        "Host sampler '" + bind.samplerName.value + "' deferred to device binding");
+                    }
+                }
+            }
+            else if (bind.kind == ProgramBindingKind::eSampledTexture)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
+                                 "Binding '" + bind.glslName.value
+                                     + "' requires a combined sampler and texture '(samplerName, texture)'; missing sampler",
+                                 passPath, bind.glslName.value);
             }
 
             const size_t verIdx = FindVersionByName(bind.resourceRef.name.name);
@@ -1352,7 +1418,7 @@ private:
 
                 if (contractBind != nullptr)
                 {
-                    if (!BindingKindMatchesContract(bind.kind, *contractBind, ExprValueType::eInvalid, 0u))
+                    if (!BindingKindMatchesContract(bind.kind, cb.hasSampler, *contractBind, ExprValueType::eInvalid, 0u))
                     {
                         m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.kindSpan,
                                          "Binding '" + bind.glslName.value + "' kind disagrees with shader program contract",
@@ -1979,6 +2045,486 @@ private:
         }
     }
 
+    void CompileRasterPass(const AstPassDecl&       astPass,
+                           size_t                   passIdx,
+                           std::string_view         passPath,
+                           CompiledPass&            outPass,
+                           HeapVector<std::string>& outPrograms,
+                           HeapVector<std::string>& outDeferred)
+    {
+        if (!astPass.dispatches.empty() || !astPass.copyBuffers.empty() || !astPass.copyTextures.empty() || astPass.neverCull)
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5007", astPass.span,
+                             "Raster pass '" + astPass.name.name + "' contains non-raster pass statements", passPath);
+        }
+
+        if (!astPass.hasProgram || !astPass.program.valid || astPass.program.value.empty())
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5008", astPass.span,
+                             "Raster pass '" + astPass.name.name + "' must declare a valid 'program'", passPath);
+        }
+        else
+        {
+            outPass.programName = NameID(astPass.program.value);
+            AddUniqueString(outPrograms, astPass.program.value);
+        }
+
+        if (astPass.colorAttachments.empty())
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5050", astPass.span,
+                             "Raster pass '" + astPass.name.name + "' must declare at least one 'color_attachment'", passPath);
+        }
+
+        if (astPass.viewports.size() != 1u)
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5051", astPass.span,
+                             "Raster pass '" + astPass.name.name + "' must declare exactly one 'viewport' statement", passPath);
+        }
+
+        if (!astPass.hasDrawFullscreen)
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5052", astPass.span,
+                             "Raster pass '" + astPass.name.name + "' must declare 'draw_fullscreen'", passPath);
+        }
+
+        const ProgramContract* contract = astPass.hasProgram ? m_host.FindProgram(astPass.program.value) : nullptr;
+        if (contract != nullptr)
+        {
+            outPass.hasOfflineContract  = true;
+            outPass.offlineContract     = *contract;
+            constexpr int64_t kVertFrag = int64_t(RHIShaderStageFlagBits::eVertex) | int64_t(RHIShaderStageFlagBits::eFragment);
+            const bool        exactGfxVf = (int64_t(contract->stages) == kVertFrag);
+            if (!exactGfxVf)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", astPass.program.span,
+                                 "Program '" + astPass.program.value
+                                     + "' must contain exclusively vertex and fragment stages for fullscreen raster pass",
+                                 passPath);
+            }
+            if (contract->hasVertexInputs)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", astPass.program.span,
+                                 "Program '" + astPass.program.value
+                                     + "' requires vertex input attributes and cannot be used with 'draw_fullscreen'",
+                                 passPath);
+            }
+        }
+        else if (astPass.hasProgram && (m_host.requireProgramContracts || !m_host.programs.empty()))
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5010", astPass.program.span,
+                             "Unknown shader program '" + astPass.program.value + "' not registered in host contract",
+                             passPath);
+        }
+        else if (astPass.hasProgram)
+        {
+            AddUniqueString(outDeferred,
+                            "Shader program contract for '" + astPass.program.value + "' deferred to device reflection");
+        }
+
+        HeapVector<size_t> boundAllocs;
+        HeapVector<bool>   boundAllocWritable;
+        bool               unusedElemCountKnown = false;
+        uint64_t           unusedElemCount      = 0u;
+        CompilePassShaderBindings(astPass, contract, passIdx, passPath, true, outPass, boundAllocs, boundAllocWritable,
+                                  unusedElemCountKnown, unusedElemCount, outDeferred);
+
+        bool     staticVpKnown = false;
+        uint64_t staticVpX     = 0u;
+        uint64_t staticVpY     = 0u;
+        uint64_t staticVpW     = 0u;
+        uint64_t staticVpH     = 0u;
+        if (astPass.viewports.size() == 1u)
+        {
+            const AstViewportStmt& vp = astPass.viewports[0];
+            ExprValueType          tx = ExprValueType::eInvalid;
+            ExprValueType          ty = ExprValueType::eInvalid;
+            ExprValueType          tw = ExprValueType::eInvalid;
+            ExprValueType          th = ExprValueType::eInvalid;
+            outPass.viewportX         = CompileAstExpr(vp.x, passPath, tx);
+            outPass.viewportY         = CompileAstExpr(vp.y, passPath, ty);
+            outPass.viewportW         = CompileAstExpr(vp.w, passPath, tw);
+            outPass.viewportH         = CompileAstExpr(vp.h, passPath, th);
+            const bool vpTypesOk =
+                (outPass.viewportX != kInvalidAstIndex && outPass.viewportY != kInvalidAstIndex
+                 && outPass.viewportW != kInvalidAstIndex && outPass.viewportH != kInvalidAstIndex && tx == ExprValueType::eUInt
+                 && ty == ExprValueType::eUInt && tw == ExprValueType::eUInt && th == ExprValueType::eUInt);
+            if (!vpTypesOk)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5044", vp.span,
+                                 "Raster 'viewport' arguments must be uint32 expressions", passPath);
+            }
+            else
+            {
+                outPass.hasViewport = true;
+                EvalValue  vx;
+                EvalValue  vy;
+                EvalValue  vw;
+                EvalValue  vh;
+                bool       dx       = false;
+                bool       dy       = false;
+                bool       dw       = false;
+                bool       dh       = false;
+                const bool vpEvalOk = EvaluateStaticExpr(outPass.viewportX, vp.span, passPath, vx, dx)
+                                   && EvaluateStaticExpr(outPass.viewportY, vp.span, passPath, vy, dy)
+                                   && EvaluateStaticExpr(outPass.viewportW, vp.span, passPath, vw, dw)
+                                   && EvaluateStaticExpr(outPass.viewportH, vp.span, passPath, vh, dh);
+                if (vpEvalOk)
+                {
+                    constexpr uint64_t kMaxI32 = static_cast<uint64_t>((std::numeric_limits<int32_t>::max)());
+                    if ((!dw && vw.uintVal == 0u) || (!dh && vh.uintVal == 0u))
+                    {
+                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5051", vp.span,
+                                         "Raster 'viewport' width and height must be greater than zero", passPath);
+                    }
+                    else if ((!dx && vx.uintVal > kMaxI32) || (!dy && vy.uintVal > kMaxI32) || (!dw && vw.uintVal > kMaxI32)
+                             || (!dh && vh.uintVal > kMaxI32))
+                    {
+                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5051", vp.span,
+                                         "Raster 'viewport' coordinates exceed signed 32-bit RHI range", passPath);
+                    }
+                    else if (!dx && !dy && !dw && !dh)
+                    {
+                        staticVpKnown = true;
+                        staticVpX     = vx.uintVal;
+                        staticVpY     = vy.uintVal;
+                        staticVpW     = vw.uintVal;
+                        staticVpH     = vh.uintVal;
+                    }
+                }
+            }
+        }
+
+        const uint32_t maxSlots = m_host.deviceLimits.has_value()
+                                    ? ((m_host.deviceLimits->maxColorAttachments < MAX_NUM_COLOR_ATTACHMENTS)
+                                           ? m_host.deviceLimits->maxColorAttachments
+                                           : static_cast<uint32_t>(MAX_NUM_COLOR_ATTACHMENTS))
+                                    : static_cast<uint32_t>(MAX_NUM_COLOR_ATTACHMENTS);
+
+        if (astPass.colorAttachments.size() > maxSlots)
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5054", astPass.span,
+                             "Raster pass '" + astPass.name.name + "' exceeds maximum color attachment count ("
+                                 + std::to_string(maxSlots) + ")",
+                             passPath);
+        }
+
+        HeapVector<uint32_t> seenSlots;
+        bool                 haveFirstStaticExtent = false;
+        uint32_t             firstStaticW          = 0u;
+        uint32_t             firstStaticH          = 0u;
+
+        for (const AstColorAttachStmt& att : astPass.colorAttachments)
+        {
+            if (att.target.qualifier != AstResourceQualifier::eNone)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5003", att.target.qualifierSpan,
+                                 "History qualifiers '.prev'/'.next' are not implemented until M6", passPath,
+                                 att.target.name.name);
+                continue;
+            }
+            if (att.slot >= maxSlots)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5054", att.slotSpan,
+                                 "Color attachment slot " + std::to_string(att.slot)
+                                     + " exceeds maximum supported color attachment slot (" + std::to_string(maxSlots) + ")",
+                                 passPath, att.target.name.name);
+            }
+            bool dupSlot = false;
+            for (const uint32_t prevSlot : seenSlots)
+            {
+                if (prevSlot == att.slot)
+                {
+                    dupSlot = true;
+                    break;
+                }
+            }
+            if (dupSlot)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5054", att.slotSpan,
+                                 "Duplicate color_attachment slot " + std::to_string(att.slot) + " in raster pass '"
+                                     + astPass.name.name + "'",
+                                 passPath, att.target.name.name);
+            }
+            else
+            {
+                seenSlots.push_back(att.slot);
+            }
+
+            RHIRenderTargetLoadOp  loadOp  = RHIRenderTargetLoadOp::eClear;
+            RHIRenderTargetStoreOp storeOp = RHIRenderTargetStoreOp::eStore;
+            const bool             loadOk  = ParseRenderTargetLoadOp(att.loadOp.name, loadOp);
+            const bool             storeOk = ParseRenderTargetStoreOp(att.storeOp.name, storeOp);
+            if (!loadOk)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5053", att.loadOp.span,
+                                 "Unknown color_attachment load operation '" + att.loadOp.name
+                                     + "'; expected 'clear', 'load', or 'none'",
+                                 passPath, att.target.name.name);
+            }
+            if (!storeOk)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5053", att.storeOp.span,
+                                 "Unknown color_attachment store operation '" + att.storeOp.name
+                                     + "'; expected 'store' or 'none'",
+                                 passPath, att.target.name.name);
+            }
+            if (loadOk && att.fullWrite && loadOp == RHIRenderTargetLoadOp::eLoad)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5031", att.fullWriteSpan,
+                                 "'full_write' cannot be combined with 'load: load' on color_attachment '"
+                                     + att.target.name.name + "'",
+                                 passPath, att.target.name.name);
+            }
+
+            const size_t verIdx = FindVersionByName(att.target.name.name);
+            if (verIdx == kInvalidAstIndex)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5015", att.target.span,
+                                 "color_attachment references undeclared resource '" + att.target.name.name + "'", passPath,
+                                 att.target.name.name);
+                continue;
+            }
+
+            CompiledVersion&        ver   = m_desc->versions[verIdx];
+            const CompiledResource& alloc = m_desc->resources[ver.allocIndex];
+            if (!alloc.isTexture)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", att.target.span,
+                                 "color_attachment target '" + att.target.name.name + "' must be a texture resource", passPath,
+                                 att.target.name.name);
+                continue;
+            }
+            if (ver.versionNumber == 0u)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5021", att.target.span,
+                                 "color_attachment target must be an explicit 'version', not base texture '"
+                                     + att.target.name.name + "'",
+                                 passPath, att.target.name.name);
+                continue;
+            }
+            if (ver.producerPassIndex != kInvalidAstIndex)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5023", att.target.span,
+                                 "Texture version '" + att.target.name.name + "' already has a producing pass", passPath,
+                                 att.target.name.name);
+                continue;
+            }
+
+            for (size_t a = 0u; a < boundAllocs.size(); ++a)
+            {
+                if (boundAllocs[a] == ver.allocIndex)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5029", att.target.span,
+                                     "Incompatible alias: raster pass '" + astPass.name.name
+                                         + "' accesses the same texture allocation as both attachment and binding/attachment",
+                                     passPath, att.target.name.name);
+                    break;
+                }
+            }
+            boundAllocs.push_back(ver.allocIndex);
+            boundAllocWritable.push_back(true);
+
+            if (alloc.origin == ResourceOrigin::eTransient
+                && !alloc.texUsage.HasFlag(RHITextureUsageFlagBits::eColorAttachment))
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", att.target.span,
+                                 "Transient texture '" + std::string(alloc.name.CStr()) + "' lacks ColorAttachment usage",
+                                 passPath, att.target.name.name);
+            }
+
+            const DataFormat staticFmt = ResolveStaticTextureFormat(ver.allocIndex);
+            if (staticFmt != DataFormat::eUndefined && !IsSupportedV1ColorFormat(staticFmt))
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5055", att.target.span,
+                                 "color_attachment target '" + att.target.name.name
+                                     + "' does not have a supported v1 color format",
+                                 passPath, att.target.name.name);
+            }
+
+            if (contract != nullptr && contract->hasColorOutputInfo)
+            {
+                const ProgramColorOutputContract* fragOut = contract->FindColorOutput(att.slot);
+                if (fragOut == nullptr)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5055", att.slotSpan,
+                                     "color_attachment slot " + std::to_string(att.slot)
+                                         + " has no matching fragment output in program '" + contract->name + "'",
+                                     passPath, att.target.name.name);
+                }
+                else if (staticFmt != DataFormat::eUndefined && !FormatMatchesFragmentOutputType(staticFmt, fragOut->type))
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5055", att.target.span,
+                                     "color_attachment '" + att.target.name.name
+                                         + "' format disagrees with fragment shader output type at location "
+                                         + std::to_string(att.slot),
+                                     passPath, att.target.name.name);
+                }
+            }
+
+            bool staticFullCoverage  = false;
+            bool staticCoverageKnown = false;
+            if (m_staticTexKnown[ver.allocIndex])
+            {
+                const uint32_t attW = m_staticTexW[ver.allocIndex];
+                const uint32_t attH = m_staticTexH[ver.allocIndex];
+                if (!haveFirstStaticExtent)
+                {
+                    haveFirstStaticExtent = true;
+                    firstStaticW          = attW;
+                    firstStaticH          = attH;
+                }
+                else if (attW != firstStaticW || attH != firstStaticH)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5056", att.target.span,
+                                     "All color attachments in raster pass '" + astPass.name.name
+                                         + "' must have identical extents",
+                                     passPath, att.target.name.name);
+                }
+
+                if (staticVpKnown)
+                {
+                    std::string vpErr;
+                    if (!ValidateRasterViewportAgainstAttachment(staticVpX, staticVpY, staticVpW, staticVpH, attW, attH,
+                                                                 staticFullCoverage, vpErr))
+                    {
+                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5056", astPass.viewports[0].span, vpErr, passPath,
+                                         att.target.name.name);
+                    }
+                    else
+                    {
+                        staticCoverageKnown = true;
+                    }
+                }
+            }
+
+            if (loadOk && storeOk)
+            {
+                const bool prevDefined = m_desc->versions[ver.prevVersionIndex].guaranteedDefined;
+                if (att.fullWrite && (contract == nullptr || !contract->guaranteesFullRasterCoverage))
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5037", att.fullWriteSpan,
+                                     "'full_write' on color_attachment '" + att.target.name.name
+                                         + "' requires an explicit host ProgramContract guaranteeing full raster coverage "
+                                           "(reflection cannot prove shader does not discard)",
+                                     passPath, att.target.name.name);
+                }
+
+                if (loadOp == RHIRenderTargetLoadOp::eLoad && !prevDefined)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5025", att.loadOp.span,
+                                     "Invalid 'load: load' on color_attachment '" + att.target.name.name
+                                         + "' with undefined prior contents",
+                                     passPath, att.target.name.name);
+                }
+                else if (loadOp == RHIRenderTargetLoadOp::eNone && storeOp == RHIRenderTargetStoreOp::eStore)
+                {
+                    if (!att.fullWrite)
+                    {
+                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5026", att.loadOp.span,
+                                         "color_attachment '" + att.target.name.name
+                                             + "' uses 'load: none' with 'store: store' without 'full_write' (discard load "
+                                               "invalidates prior contents inside render area)",
+                                         passPath, att.target.name.name);
+                    }
+                    else if (staticCoverageKnown && !staticFullCoverage)
+                    {
+                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5026", astPass.viewports[0].span,
+                                         "Partial-viewport 'load: none' with 'store: store' on color_attachment '"
+                                             + att.target.name.name + "' does not cover full attachment extent",
+                                         passPath, att.target.name.name);
+                    }
+                }
+                else if (loadOp == RHIRenderTargetLoadOp::eClear && staticCoverageKnown && !staticFullCoverage && !prevDefined)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5026", astPass.viewports[0].span,
+                                     "Partial-viewport 'load: clear' on undefined color_attachment '" + att.target.name.name
+                                         + "' leaves outer pixels undefined",
+                                     passPath, att.target.name.name);
+                }
+
+                ver.producerPassIndex = passIdx;
+                ver.guaranteedDefined = (storeOp == RHIRenderTargetStoreOp::eStore);
+
+                if (alloc.origin == ResourceOrigin::eHostImport)
+                {
+                    m_writesImportedResource = true;
+                    if (astPass.allowCulling)
+                    {
+                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5028", astPass.allowCullingSpan,
+                                         "Raster pass '" + astPass.name.name + "' writes imported texture '"
+                                             + std::string(alloc.name.CStr()) + "' and cannot declare 'allow_culling'",
+                                         passPath);
+                    }
+                }
+
+                CompiledColorAttachment compiledAtt;
+                compiledAtt.slot         = att.slot;
+                compiledAtt.versionIndex = verIdx;
+                compiledAtt.loadOp       = loadOp;
+                compiledAtt.storeOp      = storeOp;
+                compiledAtt.fullWrite    = att.fullWrite;
+                outPass.colorAttachments.push_back(compiledAtt);
+            }
+        }
+
+        // Verify color attachment slots are contiguous 0..N-1 and sort ascending by slot.
+        for (size_t expectedSlot = 0u; expectedSlot < outPass.colorAttachments.size(); ++expectedSlot)
+        {
+            bool foundSlot = false;
+            for (const CompiledColorAttachment& att : outPass.colorAttachments)
+            {
+                if (att.slot == static_cast<uint32_t>(expectedSlot))
+                {
+                    foundSlot = true;
+                    break;
+                }
+            }
+            if (!foundSlot)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5054", astPass.span,
+                                 "Raster pass '" + astPass.name.name
+                                     + "' color_attachment slots must be contiguous starting at slot 0 (missing slot "
+                                     + std::to_string(expectedSlot) + ")",
+                                 passPath);
+            }
+        }
+
+        for (size_t i = 0u; i < outPass.colorAttachments.size(); ++i)
+        {
+            for (size_t j = i + 1u; j < outPass.colorAttachments.size(); ++j)
+            {
+                if (outPass.colorAttachments[j].slot < outPass.colorAttachments[i].slot)
+                {
+                    std::swap(outPass.colorAttachments[i], outPass.colorAttachments[j]);
+                }
+            }
+        }
+
+        // Verify every fragment shader output location has a bound color attachment.
+        if (contract != nullptr && contract->hasColorOutputInfo)
+        {
+            for (const ProgramColorOutputContract& fragOut : contract->colorOutputs)
+            {
+                bool bound = false;
+                for (const CompiledColorAttachment& att : outPass.colorAttachments)
+                {
+                    if (att.slot == fragOut.location)
+                    {
+                        bound = true;
+                        break;
+                    }
+                }
+                if (!bound)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5055", astPass.span,
+                                     "Fragment shader '" + contract->name + "' output location "
+                                         + std::to_string(fragOut.location) + " has no bound color_attachment",
+                                     passPath);
+                }
+            }
+        }
+    }
+
     void CompileOutputsAndFinalChecks(CompiledAuthoredFeature& outCompiled)
     {
         if (m_feat.allowCulling && m_writesImportedResource)
@@ -2060,6 +2606,19 @@ private:
                                  "Output '" + outBind.outputName.name + "' binds unwritten imported base resource '"
                                      + outBind.resourceRef.name.name + "' without an explicit write version",
                                  m_feat.name.name, outBind.outputName.name);
+            }
+
+            if (portIsTex && port.format != DataFormat::eUndefined)
+            {
+                const DataFormat staticOutFmt = ResolveStaticTextureFormat(ver.allocIndex);
+                if (staticOutFmt != DataFormat::eUndefined && staticOutFmt != port.format)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", outBind.resourceRef.span,
+                                     "Output '" + outBind.outputName.name
+                                         + "' resource format disagrees with declared output "
+                                           "port texture format",
+                                     m_feat.name.name, outBind.outputName.name);
+                }
             }
 
             CompiledOutputBinding compiledOut;

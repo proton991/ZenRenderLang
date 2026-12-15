@@ -134,6 +134,69 @@ ProgramContract MakeFillImageGuardedContract()
     prog.bindings.push_back(std::move(bias));
     return prog;
 }
+
+ProgramContract MakeGenerateGradientContract()
+{
+    ProgramContract prog;
+    prog.name           = "GenerateGradient";
+    prog.stages         = RHIFlags<RHIShaderStageFlagBits>(RHIShaderStageFlagBits::eCompute);
+    prog.workgroupSize  = {8u, 8u, 1u};
+    prog.dispatchDomain = DispatchDomain::e2D;
+    prog.boundsChecked  = true;
+    prog.revision       = 1u;
+
+    ProgramBindingContract img;
+    img.name               = "OutImage";
+    img.kind               = ProgramBindingKind::eStorageImage;
+    img.readable           = false;
+    img.writable           = true;
+    img.storageImageFormat = DataFormat::eR8G8B8A8UNORM;
+    prog.bindings.push_back(std::move(img));
+
+    ProgramBindingContract gain;
+    gain.name            = "Gain";
+    gain.kind            = ProgramBindingKind::eValue;
+    gain.readable        = true;
+    gain.writable        = false;
+    gain.valueByteSize   = 4u;
+    gain.valueScalarKind = ProgramValueScalarKind::eFloat;
+    prog.bindings.push_back(std::move(gain));
+    return prog;
+}
+
+ProgramContract MakeFullscreenGradientContract()
+{
+    ProgramContract prog;
+    prog.name = "Gradient";
+    prog.stages.SetFlags(RHIShaderStageFlagBits::eVertex, RHIShaderStageFlagBits::eFragment);
+    prog.guaranteesFullRasterCoverage = true;
+    prog.hasVertexInputs              = false;
+    prog.hasColorOutputInfo           = true;
+    prog.colorOutputs.push_back({0u, FragmentOutputType::eFloat});
+    prog.revision = 1u;
+    return prog;
+}
+
+ProgramContract MakeFullscreenCompositeContract(std::string_view name)
+{
+    ProgramContract prog;
+    prog.name = std::string(name);
+    prog.stages.SetFlags(RHIShaderStageFlagBits::eVertex, RHIShaderStageFlagBits::eFragment);
+    prog.guaranteesFullRasterCoverage = true;
+    prog.hasVertexInputs              = false;
+    prog.hasColorOutputInfo           = true;
+    prog.colorOutputs.push_back({0u, FragmentOutputType::eFloat});
+    prog.revision = 1u;
+
+    ProgramBindingContract sampled;
+    sampled.name            = "gradient";
+    sampled.kind            = ProgramBindingKind::eSampledTexture;
+    sampled.readable        = true;
+    sampled.writable        = false;
+    sampled.combinedSampler = true;
+    prog.bindings.push_back(std::move(sampled));
+    return prog;
+}
 } // namespace
 
 rc::RenderFeatureType ClearTargetFeature::Type()
@@ -200,6 +263,22 @@ bool RegisterComputeProfile(rc::RenderFeatureRegistry& registry, HostContract& o
     return ok;
 }
 
+bool RegisterRasterProfile(rc::RenderFeatureRegistry& registry, HostContract& outHostContract, std::string& outError)
+{
+    const bool ok = RegisterComputeProfile(registry, outHostContract, outError);
+    if (ok)
+    {
+        outHostContract.programs.push_back(MakeGenerateGradientContract());
+        outHostContract.programs.push_back(MakeFullscreenGradientContract());
+        outHostContract.programs.push_back(MakeFullscreenCompositeContract("Composite"));
+        outHostContract.programs.push_back(MakeFullscreenCompositeContract("CompositeFullscreen"));
+        outHostContract.samplers.push_back("LinearClamp");
+        outHostContract.samplers.push_back("NearestClamp");
+        outHostContract.requireProgramContracts = true;
+    }
+    return ok;
+}
+
 bool BuildHostProfileRegistry(std::string_view           profileName,
                               rc::RenderFeatureRegistry& outRegistry,
                               std::string&               outCanonicalName,
@@ -230,6 +309,16 @@ bool BuildHostProfileRegistry(std::string_view           profileName,
             *outHostContract = std::move(localContract);
         }
     }
+    else if (profileName == "raster" || profileName == "mixed" || profileName == "presentation")
+    {
+        outCanonicalName = "raster";
+        HostContract localContract;
+        ok = RegisterRasterProfile(outRegistry, localContract, outError);
+        if (ok && outHostContract != nullptr)
+        {
+            *outHostContract = std::move(localContract);
+        }
+    }
     else if (profileName == "stock")
     {
 #if defined(ZRL_HAS_STOCK_PROFILE)
@@ -251,7 +340,8 @@ bool BuildHostProfileRegistry(std::string_view           profileName,
     else
     {
         outError = "Unknown host profile '" + std::string(profileName)
-                 + "'; supported profiles are 'minimal' (alias 'two-views'), 'compute' (alias 'compute-readback')"
+                 + "'; supported profiles are 'minimal' (alias 'two-views'), 'compute' (alias 'compute-readback'), 'raster' "
+                   "(aliases 'mixed', 'presentation')"
 #if defined(ZRL_HAS_STOCK_PROFILE)
                  + ", and 'stock'"
 #endif

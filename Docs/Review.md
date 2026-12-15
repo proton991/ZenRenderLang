@@ -99,3 +99,9 @@ Baseline 8881221. Reviewed tree 68441f1cc57a5a91fcde4cd88a47c51a0edaaf7f.
 Baseline f0983ca. Reviewed tree 40fe1a977fee9dd34c70547e89d2917698d10ac5.
 
 19/19 Release unit, 4/4 ComputeTransferGpu. Same unchanged ComputeHost binary ran imported ComputeReadback and independent .review/probes/pattern.zrl. Both wrote 256/256 exact values (3, 2179 at midpoint, 4338 last), one compute + transfer, one dependency, final imported version. Guarded 1/65/133, two-feature offset and 19x13 image matched. Adversarial coverage fixes constrain dispatch dimensionality, guard counts, scalar kind, physical aliases and unsupported texture views. Bounded binary expression depth. Removed unsafe partial reuse key and split lowering, evaluation and runtime. Manager checks in .review/m4.py, m4-cli.log, m4host-final.log, m4-unit.log, m4-gpu.log, m4-files.sha256. Binary export of authored programs rejected. See m4fix and m4views for revised tests.
+
+## M5 · Accepted
+
+Baseline d90d89f. Reviewed tree 28418ffd033567417941c9f48e52056827c770f5.
+
+Full Release build and unit 25/25, RasterMixedGpu 4/4. Full 67x43 gradient/composite image and both 53x37 and 71x29 mixed images matched native byte for byte. Normalized RDG matched 2 presentation passes and 6, 5 or 4 live mixed passes depending on bypass, one unused transient culled. No extra submission or wait in the feature. My preserved target with load none and no full_write reproduced a false positive. Repaired both offline and runtime checks with an explicit host coverage guarantee. The headless worker could not launch two builds, so the manager rebuilt and ran the corrected tests using .review/test.ps1 m5b build/full and CTest. See .review/m5-cli.log, m5b-test.log, m5-gpu.log, m5-files.sha256 and m5report.jsonl.

@@ -339,6 +339,7 @@ struct AstColorAttachStmt
     AstIdentifier  loadOp;
     AstIdentifier  storeOp;
     bool           fullWrite{false};
+    SourceSpan     fullWriteSpan;
     SourceSpan     span;
 };
 
