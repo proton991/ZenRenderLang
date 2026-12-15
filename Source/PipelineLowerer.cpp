@@ -1,4 +1,6 @@
 #include "PipelineLowerer.h"
+#include "AuthoredFeature.h"
+#include "FormatNames.h"
 #include <array>
 #include <cmath>
 #include <string>
@@ -62,104 +64,21 @@ struct PipelineSourceMap
     HeapVector<SubgraphSourceMap> subgraphs;
 };
 
-struct FormatNameEntry
-{
-    std::string_view name;
-    DataFormat       format;
-};
-
-constexpr std::array<FormatNameEntry, 52> kDataFormatTable      = {{
-    {"R8UNORM", DataFormat::eR8UNORM},
-    {"R8UInt", DataFormat::eR8UInt},
-    {"R8G8B8SRGB", DataFormat::eR8G8B8SRGB},
-    {"R8G8B8UNORM", DataFormat::eR8G8B8UNORM},
-    {"R8G8B8A8UInt", DataFormat::eR8G8B8A8UInt},
-    {"R8G8B8A8SRGB", DataFormat::eR8G8B8A8SRGB},
-    {"R8G8B8A8UNORM", DataFormat::eR8G8B8A8UNORM},
-    {"B8G8R8A8UNORM", DataFormat::eB8G8R8A8UNORM},
-    {"B8G8R8A8SRGB", DataFormat::eB8G8R8A8SRGB},
-    {"R16UInt", DataFormat::eR16UInt},
-    {"R16SInt", DataFormat::eR16SInt},
-    {"R16SFloat", DataFormat::eR16SFloat},
-    {"R16G16UNORM", DataFormat::eR16G16UNORM},
-    {"R16G16UInt", DataFormat::eR16G16UInt},
-    {"R16G16SInt", DataFormat::eR16G16SInt},
-    {"R16G16SFloat", DataFormat::eR16G16SFloat},
-    {"R16G16B16UInt", DataFormat::eR16G16B16UInt},
-    {"R16G16B16SInt", DataFormat::eR16G16B16SInt},
-    {"R16G16B16SFloat", DataFormat::eR16G16B16SFloat},
-    {"R16G16B16A16UInt", DataFormat::eR16G16B16A16UInt},
-    {"R16G16B16A16SInt", DataFormat::eR16G16B16A16SInt},
-    {"R16G16B16A16SFloat", DataFormat::eR16G16B16A16SFloat},
-    {"R32UInt", DataFormat::eR32UInt},
-    {"R32SInt", DataFormat::eR32SInt},
-    {"R32SFloat", DataFormat::eR32SFloat},
-    {"R32G32UInt", DataFormat::eR32G32UInt},
-    {"R32G32SInt", DataFormat::eR32G32SInt},
-    {"R32G32SFloat", DataFormat::eR32G32SFloat},
-    {"R32G32B32UInt", DataFormat::eR32G32B32UInt},
-    {"R32G32B32SInt", DataFormat::eR32G32B32SInt},
-    {"R32G32B32SFloat", DataFormat::eR32G32B32SFloat},
-    {"R32G32B32A32UInt", DataFormat::eR32G32B32A32UInt},
-    {"R32G32B32A32SInt", DataFormat::eR32G32B32A32SInt},
-    {"R32G32B32A32SFloat", DataFormat::eR32G32B32A32SFloat},
-    {"R64UInt", DataFormat::eR64UInt},
-    {"R64SInt", DataFormat::eR64SInt},
-    {"R64SFloat", DataFormat::eR64SFloat},
-    {"R64G64UInt", DataFormat::eR64G64UInt},
-    {"R64G64SInt", DataFormat::eR64G64SInt},
-    {"R64G64SFloat", DataFormat::eR64G64SFloat},
-    {"R64G64B64UInt", DataFormat::eR64G64B64UInt},
-    {"R64G64B64SInt", DataFormat::eR64G64B64SInt},
-    {"R64G64B64SFloat", DataFormat::eR64G64B64SFloat},
-    {"R64G64B64A64UInt", DataFormat::eR64G64B64A64UInt},
-    {"R64G64B64A64SInt", DataFormat::eR64G64B64A64SInt},
-    {"R64G64B64A64SFloat", DataFormat::eR64G64B64A64SFloat},
-    {"D16UNORM", DataFormat::eD16UNORM},
-    {"D32SFloat", DataFormat::eD32SFloat},
-    {"S8UInt", DataFormat::eS8UInt},
-    {"D16UNORMS8UInt", DataFormat::eD16UNORMS8UInt},
-    {"D24UNORMS8UInt", DataFormat::eD24UNORMS8UInt},
-    {"D32SFloatS8UInt", DataFormat::eD32SFloatS8UInt},
-}};
-
-constexpr std::array<FormatNameEntry, 8> kCompressedFormatTable = {{
-    {"BC4UNORMBlock", DataFormat::eBC4UNORMBlock},
-    {"BC4SNORMBlock", DataFormat::eBC4SNORMBlock},
-    {"BC5UNORMBlock", DataFormat::eBC5UNORMBlock},
-    {"BC5SNORMBlock", DataFormat::eBC5SNORMBlock},
-    {"BC6HUFloatBlock", DataFormat::eBC6HUFloatBlock},
-    {"BC6HSFloatBlock", DataFormat::eBC6HSFloatBlock},
-    {"BC7UNORMBlock", DataFormat::eBC7UNORMBlock},
-    {"BC7SRGBBlock", DataFormat::eBC7SRGBBlock},
-}};
-
-bool ParseDataFormatName(std::string_view name, DataFormat& outFormat)
+void AddUniqueString(HeapVector<std::string>& items, std::string_view value)
 {
     bool found = false;
-    outFormat  = DataFormat::eUndefined;
-    for (const FormatNameEntry& entry : kDataFormatTable)
+    for (const std::string& item : items)
     {
-        if (entry.name == name)
+        if (item == value)
         {
-            outFormat = entry.format;
-            found     = true;
+            found = true;
             break;
         }
     }
     if (!found)
     {
-        for (const FormatNameEntry& entry : kCompressedFormatTable)
-        {
-            if (entry.name == name)
-            {
-                outFormat = entry.format;
-                found     = true;
-                break;
-            }
-        }
+        items.push_back(std::string(value));
     }
-    return found;
 }
 
 std::string FormatAstSourceText(const AstSourceExpr& expr)
@@ -796,17 +715,21 @@ public:
     LowererState(const LoadedProgram&             program,
                  const ProgramResolution&         resolution,
                  const rc::RenderFeatureRegistry& hostRegistry,
+                 const HostContract&              hostContract,
                  size_t                           maxNameLength,
                  DiagnosticSink&                  sink,
                  rc::RenderPipeline&              candidate,
-                 PipelineSourceMap&               sourceMap) :
+                 PipelineSourceMap&               sourceMap,
+                 LoweredArtifacts&                artifacts) :
         m_program(program),
         m_resolution(resolution),
         m_hostRegistry(hostRegistry),
+        m_hostContract(hostContract),
         m_maxNameLength(maxNameLength),
         m_sink(sink),
         m_candidate(candidate),
-        m_sourceMap(sourceMap)
+        m_sourceMap(sourceMap),
+        m_artifacts(artifacts)
     {}
 
     bool LowerStep(size_t                                 moduleIndex,
@@ -836,9 +759,18 @@ public:
             const AstFeatureDecl& zrlFeat = m_program.modules[zrlRef.moduleIndex].features[zrlRef.featureIndex];
             if (zrlFeat.hasPassBody)
             {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5001", step.featureType.span,
-                                 "Pass-defined ZRL feature '" + zrlFeat.name.name + "' is not implemented yet (planned for M4)",
-                                 stepPath);
+                const size_t authIdx = EnsureAuthoredFeatureRegistered(zrlRef, step.span);
+                if (authIdx != static_cast<size_t>(-1))
+                {
+                    const NameID                 regName(m_authoredRecords[authIdx].registeredName);
+                    const rc::RenderFeatureType* regType = m_candidate.registry.Find(regName);
+                    if (regType != nullptr)
+                    {
+                        targetTypeName = regType->name;
+                        targetDefaults = &regType->defaults;
+                        targetResolved = true;
+                    }
+                }
             }
             else
             {
@@ -1006,6 +938,99 @@ public:
         }
     }
 
+    size_t EnsureAuthoredFeatureRegistered(const FeatureRef& ref, const SourceSpan& instantiationSpan)
+    {
+        size_t resultIndex   = static_cast<size_t>(-1);
+        bool   alreadyExists = false;
+        for (size_t i = 0u; i < m_authoredRecords.size(); ++i)
+        {
+            if (m_authoredRecords[i].ref == ref)
+            {
+                resultIndex   = i;
+                alreadyExists = true;
+                break;
+            }
+        }
+
+        if (!alreadyExists && !m_sink.ShouldStop())
+        {
+            const AstFeatureDecl& feat = m_program.modules[ref.moduleIndex].features[ref.featureIndex];
+            std::string           registeredName;
+            if (!AllocateUniqueSubgraphName(feat.name.name, registeredName))
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL0007", feat.name.span,
+                                 "Unable to allocate unique feature name within configured name length limit for feature '"
+                                     + feat.name.name + "'",
+                                 feat.name.name);
+            }
+            else
+            {
+                CompiledAuthoredFeature compiled;
+                if (CompileAuthoredFeature(feat, registeredName, m_hostRegistry, m_hostContract, m_sink, compiled))
+                {
+                    if (!m_candidate.registry.Register(std::move(compiled.featureType)))
+                    {
+                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5017", feat.name.span,
+                                         "Failed to register compiled authored feature '" + registeredName
+                                             + "' in candidate RenderFeatureRegistry",
+                                         feat.name.name);
+                    }
+                    else
+                    {
+                        for (const AstRequiresDecl& req : feat.requiresDecls)
+                        {
+                            for (const AstIdentifier& cap : req.capabilities)
+                            {
+                                AddCapability(cap.name, cap.span, instantiationSpan,
+                                              "Required by authored feature '" + feat.name.name + "'");
+                            }
+                        }
+
+                        m_artifacts.hasAuthoredFeatures = true;
+                        AddUniqueString(m_artifacts.authoredFeatures, registeredName);
+                        for (const std::string& prog : compiled.requiredPrograms)
+                        {
+                            AddUniqueString(m_artifacts.requiredPrograms, prog);
+                        }
+                        for (const std::string& note : compiled.deferredChecks)
+                        {
+                            AddUniqueString(m_artifacts.deferredChecks, note);
+                        }
+
+                        LoweredAuthoredRecord rec;
+                        rec.ref              = ref;
+                        rec.registeredName   = std::move(registeredName);
+                        rec.outputProvenance = std::move(compiled.outputProvenance);
+                        resultIndex          = m_authoredRecords.size();
+                        m_authoredRecords.push_back(std::move(rec));
+                    }
+                }
+            }
+        }
+        return resultIndex;
+    }
+
+    void ValidateRootResultsNotTransient()
+    {
+        for (size_t i = 0u; i < m_candidate.results.size(); ++i)
+        {
+            const rc::RenderSource& res = m_candidate.results[i];
+            std::string             transientResName;
+            std::string             transientFeatureName;
+            if (ResolvesToTransientOutput(m_candidate.steps, res, transientResName, transientFeatureName, 0u))
+            {
+                const SourceSpan span =
+                    (i < m_sourceMap.results.size()) ? m_sourceMap.results[i].span : m_sourceMap.pipelineSpan;
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5027", span,
+                                 "Pipeline root result '" + std::string(res.instance.CStr()) + "."
+                                     + std::string(res.port.CStr()) + "' resolves to transient resource '" + transientResName
+                                     + "' in authored feature '" + transientFeatureName
+                                     + "'; root results must publish the final explicit write of an imported resource",
+                                 res.instance.CStr(), res.port.CStr());
+            }
+        }
+    }
+
 private:
     struct LoweredSubgraphRecord
     {
@@ -1013,6 +1038,126 @@ private:
         size_t      subgraphIndex{static_cast<size_t>(-1)};
         std::string loweredName;
     };
+
+    struct LoweredAuthoredRecord
+    {
+        FeatureRef                           ref;
+        std::string                          registeredName;
+        HeapVector<AuthoredOutputProvenance> outputProvenance;
+    };
+
+    const LoweredAuthoredRecord* FindAuthoredByTypeName(NameID typeName) const
+    {
+        const LoweredAuthoredRecord* found = nullptr;
+        for (const LoweredAuthoredRecord& rec : m_authoredRecords)
+        {
+            if (std::string_view(typeName.CStr()) == rec.registeredName)
+            {
+                found = &rec;
+                break;
+            }
+        }
+        return found;
+    }
+
+    const rc::RenderSubgraph* FindSubgraphByTypeName(NameID typeName) const
+    {
+        const rc::RenderSubgraph* found = nullptr;
+        for (const rc::RenderSubgraph& sub : m_candidate.subgraphs)
+        {
+            if (sub.name == typeName)
+            {
+                found = &sub;
+                break;
+            }
+        }
+        return found;
+    }
+
+    bool ResolvesToTransientOutput(const HeapVector<rc::RenderStep>& steps,
+                                   const rc::RenderSource&           source,
+                                   std::string&                      outResName,
+                                   std::string&                      outFeatureName,
+                                   uint32_t                          depth) const
+    {
+        bool isTransient = false;
+        if (depth < 64u && !source.instance.IsNone())
+        {
+            const rc::RenderStep* producerStep = nullptr;
+            for (const rc::RenderStep& step : steps)
+            {
+                if (step.name == source.instance)
+                {
+                    producerStep = &step;
+                    break;
+                }
+            }
+            if (producerStep != nullptr)
+            {
+                if (const LoweredAuthoredRecord* auth = FindAuthoredByTypeName(producerStep->type))
+                {
+                    for (const AuthoredOutputProvenance& prov : auth->outputProvenance)
+                    {
+                        if (prov.portName == source.port.CStr())
+                        {
+                            if (prov.kind == OutputProvenanceKind::eTransient)
+                            {
+                                outResName     = prov.resourceName;
+                                outFeatureName = auth->registeredName;
+                                isTransient    = true;
+                            }
+                            else if (prov.kind == OutputProvenanceKind::eInputPin)
+                            {
+                                const rc::RenderFeatureType* fType = m_candidate.registry.Find(producerStep->type);
+                                if (fType != nullptr && prov.inputPortIndex < fType->inputs.size())
+                                {
+                                    const NameID inputName = fType->inputs[prov.inputPortIndex].name;
+                                    for (const rc::RenderConnection& conn : producerStep->inputs)
+                                    {
+                                        if (conn.name == inputName)
+                                        {
+                                            isTransient = ResolvesToTransientOutput(steps, conn.source, outResName,
+                                                                                    outFeatureName, depth + 1u);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+                else if (const rc::RenderSubgraph* sub = FindSubgraphByTypeName(producerStep->type))
+                {
+                    for (const rc::RenderConnection& subRes : sub->results)
+                    {
+                        if (subRes.name == source.port)
+                        {
+                            if (subRes.source.instance.IsNone())
+                            {
+                                for (const rc::RenderConnection& conn : producerStep->inputs)
+                                {
+                                    if (conn.name == subRes.source.port)
+                                    {
+                                        isTransient = ResolvesToTransientOutput(steps, conn.source, outResName, outFeatureName,
+                                                                                depth + 1u);
+                                        break;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                isTransient = ResolvesToTransientOutput(sub->steps, subRes.source, outResName, outFeatureName,
+                                                                        depth + 1u);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return isTransient;
+    }
 
     bool IsSubgraphNameTaken(std::string_view candidateName) const
     {
@@ -1024,6 +1169,17 @@ private:
                 break;
             }
             if (rec.loweredName == candidateName)
+            {
+                taken = true;
+            }
+        }
+        for (const LoweredAuthoredRecord& rec : m_authoredRecords)
+        {
+            if (taken)
+            {
+                break;
+            }
+            if (rec.registeredName == candidateName)
             {
                 taken = true;
             }
@@ -1222,11 +1378,14 @@ private:
     const LoadedProgram&              m_program;
     const ProgramResolution&          m_resolution;
     const rc::RenderFeatureRegistry&  m_hostRegistry;
+    const HostContract&               m_hostContract;
     size_t                            m_maxNameLength{4096u};
     DiagnosticSink&                   m_sink;
     rc::RenderPipeline&               m_candidate;
     PipelineSourceMap&                m_sourceMap;
+    LoweredArtifacts&                 m_artifacts;
     HeapVector<LoweredSubgraphRecord> m_loweredRecords;
+    HeapVector<LoweredAuthoredRecord> m_authoredRecords;
 };
 } // namespace
 
@@ -1236,12 +1395,10 @@ bool LowerAndValidatePipeline(const LoadedProgram&             program,
                               std::span<const NameID>          availableCapabilities,
                               const CompileOptions&            options,
                               DiagnosticSink&                  sink,
-                              rc::RenderPipeline&              outPipeline,
-                              std::string&                     outEntryPipelineName)
+                              LoweredArtifacts&                outArtifacts)
 {
     bool success = false;
-    outPipeline  = rc::RenderPipeline{};
-    outEntryPipelineName.clear();
+    outArtifacts = LoweredArtifacts{};
 
     // 1. Reject any .zrl feature declaration attempting to shadow a host-registered native feature (ZRL3002).
     for (const AstModule& mod : program.modules)
@@ -1292,7 +1449,7 @@ bool LowerAndValidatePipeline(const LoadedProgram&             program,
         }
     }
 
-    // 3. Lower selected pipeline and reachable composition subgraphs into RenderPipeline + source map.
+    // 3. Lower selected pipeline, reachable subgraphs, and authored pass features into RenderPipeline + source map.
     if (!sink.HasErrors() && !sink.ShouldStop() && selectedPipeline != nullptr)
     {
         rc::RenderPipeline candidate;
@@ -1303,7 +1460,8 @@ bool LowerAndValidatePipeline(const LoadedProgram&             program,
         sourceMap.pipelineSpan  = selectedPipeline->span;
 
         const size_t maxNameLen = options.limits.maxIdentifierBytes < 4096u ? options.limits.maxIdentifierBytes : 4096u;
-        LowererState lowerer(program, resolution, hostRegistry, maxNameLen, sink, candidate, sourceMap);
+        LowererState lowerer(program, resolution, hostRegistry, options.host, maxNameLen, sink, candidate, sourceMap,
+                             outArtifacts);
 
         // Inputs
         for (const AstPortDecl& port : selectedPipeline->inputs)
@@ -1334,7 +1492,7 @@ bool LowerAndValidatePipeline(const LoadedProgram&             program,
             }
         }
 
-        // Steps (lowers reachable composition features into candidate.subgraphs on demand)
+        // Steps (lowers reachable composition features and authored pass features on demand)
         for (const AstStepDecl& step : selectedPipeline->steps)
         {
             if (sink.ShouldStop())
@@ -1365,20 +1523,89 @@ bool LowerAndValidatePipeline(const LoadedProgram&             program,
             sourceMap.results.push_back(std::move(resSpan));
         }
 
+        // Check that no root result directly publishes a transient resource from an authored feature
+        if (!sink.HasErrors() && !sink.ShouldStop())
+        {
+            lowerer.ValidateRootResultsNotTransient();
+        }
+
         // 4. Delegate graph validation to public RenderPipeline::Validate and map diagnostics back to source.
         if (!sink.HasErrors() && !sink.ShouldStop())
         {
             rc::RenderDiagnostic nativeDiag;
             if (candidate.Validate(nativeDiag, availableCapabilities))
             {
-                outPipeline          = std::move(candidate);
-                outEntryPipelineName = selectedPipeline->name.name;
-                success              = true;
+                outArtifacts.pipeline          = std::move(candidate);
+                outArtifacts.entryPipelineName = selectedPipeline->name.name;
+                success                        = true;
             }
             else
             {
                 sink.Emit(MapNativeValidationDiagnostic(nativeDiag, sourceMap));
             }
+        }
+    }
+
+    return success;
+}
+
+bool LowerFeatureLibrary(const LoadedProgram&             program,
+                         const ProgramResolution&         resolution,
+                         const rc::RenderFeatureRegistry& hostRegistry,
+                         const CompileOptions&            options,
+                         DiagnosticSink&                  sink,
+                         LoweredArtifacts&                outArtifacts)
+{
+    bool success = false;
+    outArtifacts = LoweredArtifacts{};
+
+    for (const AstModule& mod : program.modules)
+    {
+        for (const AstFeatureDecl& feat : mod.features)
+        {
+            if (sink.ShouldStop())
+            {
+                break;
+            }
+            if (hostRegistry.Find(NameID(feat.name.name)) != nullptr)
+            {
+                sink.EmitError(DiagnosticPhase::eResolve, "ZRL3002", feat.name.span,
+                               "ZRL feature '" + feat.name.name
+                                   + "' cannot shadow native feature already registered in host RenderFeatureRegistry",
+                               feat.name.name);
+            }
+        }
+    }
+
+    if (!sink.HasErrors() && !sink.ShouldStop() && !program.modules.empty())
+    {
+        rc::RenderPipeline candidate;
+        candidate.registry = hostRegistry;
+
+        PipelineSourceMap sourceMap;
+        const size_t      maxNameLen = options.limits.maxIdentifierBytes < 4096u ? options.limits.maxIdentifierBytes : 4096u;
+        LowererState      lowerer(program, resolution, hostRegistry, options.host, maxNameLen, sink, candidate, sourceMap,
+                                  outArtifacts);
+
+        for (size_t modIdx = 0u; modIdx < program.modules.size() && !sink.ShouldStop(); ++modIdx)
+        {
+            const AstModule& mod = program.modules[modIdx];
+            for (size_t fIdx = 0u; fIdx < mod.features.size() && !sink.ShouldStop(); ++fIdx)
+            {
+                if (mod.features[fIdx].hasPassBody)
+                {
+                    FeatureRef ref;
+                    ref.moduleIndex  = modIdx;
+                    ref.featureIndex = fIdx;
+                    lowerer.EnsureAuthoredFeatureRegistered(ref, mod.features[fIdx].span);
+                }
+            }
+        }
+
+        if (!sink.HasErrors() && !sink.ShouldStop())
+        {
+            outArtifacts.pipeline = std::move(candidate);
+            success               = true;
         }
     }
 

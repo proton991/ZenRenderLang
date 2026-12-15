@@ -1,4 +1,5 @@
 #include "ZenRenderLang/Compiler.h"
+#include "AuthoredFeature.h"
 #include <atomic>
 #include <cstdio>
 #include <sstream>
@@ -232,6 +233,40 @@ bool WriteAllAtomicPlatform(std::string_view outputPath, std::string_view bytes,
 #endif
 } // namespace
 
+bool PipelineUsesAuthoredFeatures(const rc::RenderPipeline& pipeline)
+{
+    bool hasAuthored = false;
+    for (const rc::RenderStep& step : pipeline.steps)
+    {
+        const rc::RenderFeatureType* type = pipeline.registry.Find(step.type);
+        if (type != nullptr && detail::IsAuthoredFeatureType(*type))
+        {
+            hasAuthored = true;
+            break;
+        }
+    }
+    if (!hasAuthored)
+    {
+        for (const rc::RenderSubgraph& sub : pipeline.subgraphs)
+        {
+            for (const rc::RenderStep& step : sub.steps)
+            {
+                const rc::RenderFeatureType* type = pipeline.registry.Find(step.type);
+                if (type != nullptr && detail::IsAuthoredFeatureType(*type))
+                {
+                    hasAuthored = true;
+                    break;
+                }
+            }
+            if (hasAuthored)
+            {
+                break;
+            }
+        }
+    }
+    return hasAuthored;
+}
+
 bool SavePipelineAtomic(const rc::RenderPipeline& pipeline, std::string_view outputPath, Diagnostic& outError)
 {
     bool ok  = false;
@@ -240,6 +275,12 @@ bool SavePipelineAtomic(const rc::RenderPipeline& pipeline, std::string_view out
     if (outputPath.empty())
     {
         outError = MakeEmitError("ZRL7002", outputPath, "Output file path must not be empty");
+    }
+    else if (PipelineUsesAuthoredFeatures(pipeline))
+    {
+        outError = MakeEmitError("ZRL7008", outputPath,
+                                 "Cannot export pipeline containing authored ZRL pass features to binary .zenpipeline; ship "
+                                 "the .zrl source and imports with host shader assets and compile on load instead");
     }
     else
     {
@@ -386,7 +427,10 @@ std::string FormatPipelineInspection(const rc::RenderPipeline&    pipeline,
                                      std::string_view             pipelineName,
                                      std::string_view             profileName,
                                      std::span<const std::string> dependencies,
-                                     bool                         fromBinary)
+                                     bool                         fromBinary,
+                                     std::span<const std::string> requiredPrograms,
+                                     std::span<const std::string> authoredFeatures,
+                                     std::span<const std::string> deferredChecks)
 {
     std::ostringstream out;
     out << "Kind: Feature Graph (" << (fromBinary ? "binary .zenpipeline" : "compiled .zrl source")
@@ -411,8 +455,36 @@ std::string FormatPipelineInspection(const rc::RenderPipeline&    pipeline,
         }
     }
 
-    out << "Required programs (0):\n";
-    out << "  (none - composition-only pipeline)\n";
+    out << "Required programs (" << requiredPrograms.size() << "):\n";
+    if (requiredPrograms.empty())
+    {
+        out << "  (none - composition-only pipeline)\n";
+    }
+    else
+    {
+        for (const std::string& prog : requiredPrograms)
+        {
+            out << "  - " << prog << "\n";
+        }
+    }
+
+    if (!authoredFeatures.empty())
+    {
+        out << "Authored features (" << authoredFeatures.size() << "):\n";
+        for (const std::string& feat : authoredFeatures)
+        {
+            out << "  - " << feat << "\n";
+        }
+    }
+
+    if (!deferredChecks.empty())
+    {
+        out << "Deferred device checks (" << deferredChecks.size() << "):\n";
+        for (const std::string& check : deferredChecks)
+        {
+            out << "  - " << check << "\n";
+        }
+    }
 
     out << "Required capabilities (" << pipeline.capabilities.size() << "):\n";
     if (pipeline.capabilities.empty())

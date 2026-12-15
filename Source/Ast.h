@@ -1,12 +1,15 @@
 #pragma once
 
 #include "ZenRenderLang/Diagnostics.h"
+#include "ZenRenderLang/HostContracts.h"
 #include "ZenFoundation/Templates/HeapVector.h"
 #include <cstdint>
 #include <string>
 
 namespace zen::zrl::detail
 {
+inline constexpr size_t kInvalidAstIndex = static_cast<size_t>(-1);
+
 struct AstIdentifier
 {
     std::string name;
@@ -163,6 +166,228 @@ struct AstSubgraphResult
     SourceSpan    span;
 };
 
+// --- Pass-body AST nodes (M4+) ---
+
+enum class AstResourceQualifier : uint8_t
+{
+    eNone = 0,
+    ePrev,
+    eNext
+};
+
+struct AstResourceRef
+{
+    AstIdentifier        name;
+    AstResourceQualifier qualifier{AstResourceQualifier::eNone};
+    SourceSpan           qualifierSpan;
+    SourceSpan           span;
+};
+
+enum class AstExprKind : uint8_t
+{
+    eInvalid = 0,
+    eLiteral,
+    eSettingRef,
+    eIdent,
+    eMemberAccess,
+    eUnaryNeg,
+    eBinary,
+    eBuiltinCall
+};
+
+enum class AstBinaryOp : uint8_t
+{
+    eAdd = 0,
+    eSub,
+    eMul,
+    eDiv
+};
+
+enum class AstBuiltinOp : uint8_t
+{
+    eCeilDiv = 0,
+    eMin,
+    eMax
+};
+
+struct AstExprNode
+{
+    AstExprKind   kind{AstExprKind::eInvalid};
+    AstLiteral    literal;
+    AstIdentifier ident;
+    AstIdentifier member;
+    AstBinaryOp   binaryOp{AstBinaryOp::eAdd};
+    AstBuiltinOp  builtinOp{AstBuiltinOp::eCeilDiv};
+    size_t        left{kInvalidAstIndex};
+    size_t        right{kInvalidAstIndex};
+    uint32_t      depth{1u};
+    SourceSpan    span;
+};
+
+struct AstFormatExpr
+{
+    bool           isResourceFormat{false};
+    AstIdentifier  formatName;
+    AstResourceRef resourceRef;
+    SourceSpan     span;
+};
+
+struct AstImportResDecl
+{
+    AstIdentifier name;
+    bool          isTexture{false};
+    AstIdentifier inputPin;
+    AstIdentifier contents;
+    SourceSpan    span;
+};
+
+struct AstTransientResDecl
+{
+    AstIdentifier             name;
+    bool                      isTexture{false};
+    bool                      hasFormat{false};
+    AstFormatExpr             format;
+    bool                      hasExtent{false};
+    size_t                    extentX{kInvalidAstIndex};
+    size_t                    extentY{kInvalidAstIndex};
+    bool                      hasSize{false};
+    size_t                    sizeExpr{kInvalidAstIndex};
+    bool                      hasUsage{false};
+    HeapVector<AstIdentifier> usages;
+    SourceSpan                span;
+};
+
+struct AstHistoryResDecl
+{
+    AstIdentifier             name;
+    bool                      hasFormat{false};
+    AstFormatExpr             format;
+    bool                      hasExtent{false};
+    size_t                    extentX{kInvalidAstIndex};
+    size_t                    extentY{kInvalidAstIndex};
+    bool                      hasUsage{false};
+    HeapVector<AstIdentifier> usages;
+    bool                      hasInvalid{false};
+    AstSourceExpr             invalidSource;
+    SourceSpan                span;
+};
+
+struct AstVersionDecl
+{
+    AstIdentifier  name;
+    AstResourceRef previous;
+    SourceSpan     span;
+};
+
+enum class AstBindValueKind : uint8_t
+{
+    eInvalid = 0,
+    eResourceRef,
+    eSamplerName,
+    eCombinedSamplerTexture,
+    eExpr
+};
+
+struct AstBindStmt
+{
+    ProgramBindingKind kind{ProgramBindingKind::eStorageBuffer};
+    SourceSpan         kindSpan;
+    AstStringLiteral   glslName;
+    AstBindValueKind   valueKind{AstBindValueKind::eInvalid};
+    AstResourceRef     resourceRef;
+    AstStringLiteral   samplerName;
+    size_t             exprIdx{kInvalidAstIndex};
+    bool               fullWrite{false};
+    SourceSpan         fullWriteSpan;
+    SourceSpan         span;
+};
+
+struct AstDispatchStmt
+{
+    size_t     groupX{kInvalidAstIndex};
+    size_t     groupY{kInvalidAstIndex};
+    size_t     groupZ{kInvalidAstIndex};
+    bool       hasWorkgroup{false};
+    size_t     workgroupX{kInvalidAstIndex};
+    size_t     workgroupY{kInvalidAstIndex};
+    size_t     workgroupZ{kInvalidAstIndex};
+    SourceSpan span;
+};
+
+struct AstCopyBufferStmt
+{
+    AstResourceRef src;
+    AstResourceRef dst;
+    size_t         srcOffset{kInvalidAstIndex};
+    size_t         dstOffset{kInvalidAstIndex};
+    size_t         size{kInvalidAstIndex};
+    SourceSpan     span;
+};
+
+struct AstCopyTextureStmt
+{
+    AstResourceRef src;
+    AstResourceRef dst;
+    SourceSpan     span;
+};
+
+struct AstColorAttachStmt
+{
+    uint32_t       slot{0u};
+    SourceSpan     slotSpan;
+    AstResourceRef target;
+    AstIdentifier  loadOp;
+    AstIdentifier  storeOp;
+    bool           fullWrite{false};
+    SourceSpan     span;
+};
+
+struct AstViewportStmt
+{
+    size_t     x{kInvalidAstIndex};
+    size_t     y{kInvalidAstIndex};
+    size_t     w{kInvalidAstIndex};
+    size_t     h{kInvalidAstIndex};
+    SourceSpan span;
+};
+
+enum class AstPassKind : uint8_t
+{
+    eCompute = 0,
+    eTransfer,
+    eRaster
+};
+
+struct AstPassDecl
+{
+    AstIdentifier                  name;
+    AstPassKind                    kind{AstPassKind::eCompute};
+    SourceSpan                     kindSpan;
+    bool                           hasProgram{false};
+    AstStringLiteral               program;
+    uint32_t                       programCount{0u};
+    bool                           allowCulling{false};
+    SourceSpan                     allowCullingSpan;
+    bool                           neverCull{false};
+    SourceSpan                     neverCullSpan;
+    HeapVector<AstBindStmt>        binds;
+    HeapVector<AstDispatchStmt>    dispatches;
+    HeapVector<AstCopyBufferStmt>  copyBuffers;
+    HeapVector<AstCopyTextureStmt> copyTextures;
+    HeapVector<AstColorAttachStmt> colorAttachments;
+    HeapVector<AstViewportStmt>    viewports;
+    bool                           hasDrawFullscreen{false};
+    SourceSpan                     drawFullscreenSpan;
+    SourceSpan                     span;
+};
+
+struct AstPassOutput
+{
+    AstIdentifier  outputName;
+    AstResourceRef resourceRef;
+    SourceSpan     span;
+};
+
 struct AstPipelineDecl
 {
     AstIdentifier                 name;
@@ -175,17 +400,24 @@ struct AstPipelineDecl
 
 struct AstFeatureDecl
 {
-    AstIdentifier                 name;
-    HeapVector<AstPortDecl>       inputs;
-    HeapVector<AstPortDecl>       outputs;
-    HeapVector<AstSettingDecl>    settings;
-    HeapVector<AstRequiresDecl>   requiresDecls;
-    bool                          allowCulling{false};
-    SourceSpan                    allowCullingSpan;
-    bool                          hasPassBody{false};
-    HeapVector<AstStepDecl>       steps;
-    HeapVector<AstSubgraphResult> results;
-    SourceSpan                    span;
+    AstIdentifier                   name;
+    HeapVector<AstPortDecl>         inputs;
+    HeapVector<AstPortDecl>         outputs;
+    HeapVector<AstSettingDecl>      settings;
+    HeapVector<AstRequiresDecl>     requiresDecls;
+    bool                            allowCulling{false};
+    SourceSpan                      allowCullingSpan;
+    bool                            hasPassBody{false};
+    HeapVector<AstStepDecl>         steps;
+    HeapVector<AstSubgraphResult>   results;
+    HeapVector<AstExprNode>         exprNodes;
+    HeapVector<AstImportResDecl>    importResources;
+    HeapVector<AstTransientResDecl> transientResources;
+    HeapVector<AstHistoryResDecl>   historyResources;
+    HeapVector<AstVersionDecl>      versions;
+    HeapVector<AstPassDecl>         passes;
+    HeapVector<AstPassOutput>       passOutputs;
+    SourceSpan                      span;
 };
 
 struct AstModule

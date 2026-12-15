@@ -1,0 +1,40 @@
+// Reusable M4 authored compute+transfer feature library reproducing ComputeReadback (4 x 64 = 256).
+
+feature PatternReadback
+{
+    input  readback: ReadbackBuffer;
+    output data:     buffer;
+
+    setting elementCount: uint32 = 256 range 256 .. 256;
+    setting groupSize:    uint32 = 64  range 64 .. 64;
+
+    transient pattern: buffer
+    {
+        size:  setting.elementCount * 4;
+        usage: [StorageBuffer, TransferSrcBuffer];
+    };
+
+    import dst = buffer(readback, contents: undefined);
+
+    version patternWritten = next(pattern);
+    version dstWritten     = next(dst);
+
+    pass WritePattern: compute
+    {
+        program: "WritePattern";
+        allow_culling;
+        bind storage_buffer("Pattern") = patternWritten full_write;
+        dispatch(setting.elementCount / setting.groupSize, 1, 1)
+            workgroup(setting.groupSize, 1, 1);
+    }
+
+    pass CopyResult: transfer
+    {
+        copy_buffer(patternWritten -> dstWritten,
+                    src_offset: 0,
+                    dst_offset: 0,
+                    size:       setting.elementCount * 4);
+    }
+
+    output data = dstWritten;
+}

@@ -43,11 +43,11 @@ void PrintUsage()
                 "Usage:\n"
                 "  zrlc --version\n"
                 "  zrlc --help\n"
-                "  zrlc check [--syntax-only | --binary] [--profile <minimal|two-views|stock>] [--entry <pipeline>]\n"
+                "  zrlc check [--syntax-only | --binary] [--profile <minimal|two-views|compute|stock>] [--entry <pipeline>]\n"
                 "             [-I <dir> | --import-root <dir>]... [--capability <name>]... <file>\n"
-                "  zrlc build [--profile <minimal|two-views|stock>] [--entry <pipeline>]\n"
+                "  zrlc build [--profile <minimal|two-views|compute|stock>] [--entry <pipeline>]\n"
                 "             [-I <dir> | --import-root <dir>]... [--capability <name>]... <file.zrl> -o <out.zenpipeline>\n"
-                "  zrlc inspect [--binary] [--profile <minimal|two-views|stock>] [--entry <pipeline>]\n"
+                "  zrlc inspect [--binary] [--profile <minimal|two-views|compute|stock>] [--entry <pipeline>]\n"
                 "               [-I <dir> | --import-root <dir>]... [--capability <name>]... <file>\n",
                 static_cast<int>(zen::zrl::kVersionString.size()), zen::zrl::kVersionString.data());
 }
@@ -292,21 +292,25 @@ int RunCommand(const zen::HeapVector<std::string>& args, CommandKind kind)
     else
     {
         zen::rc::RenderFeatureRegistry registry;
+        zen::zrl::HostContract         hostContract;
         std::string                    canonicalProfile;
         std::string                    profileError;
         const std::string_view         requestedProfile =
             parsed.profileExplicit ? std::string_view(parsed.profileName) : std::string_view("minimal");
 
-        if (!zen::zrl::profiles::BuildHostProfileRegistry(requestedProfile, registry, canonicalProfile, profileError))
+        if (!zen::zrl::profiles::BuildHostProfileRegistry(requestedProfile, registry, canonicalProfile, profileError,
+                                                          &hostContract))
         {
             std::fprintf(stderr, "error[ZRL7007/emit]: %s\n", profileError.c_str());
             exitCode = kExitCompileError;
         }
         else
         {
-            zen::zrl::Compiler                 compiler;
+            zen::zrl::Compiler       compiler;
+            zen::zrl::CompileOptions compileOptions = parsed.options;
+            compileOptions.host                     = std::move(hostContract);
             const std::span<const zen::NameID> caps(parsed.capabilities.data(), parsed.capabilities.size());
-            const zen::zrl::CompileResult      result = compiler.CompileFile(parsed.inputPath, registry, caps, parsed.options);
+            const zen::zrl::CompileResult      result = compiler.CompileFile(parsed.inputPath, registry, caps, compileOptions);
             PrintDiagnostics(result);
 
             if (!result.Succeeded())
@@ -317,17 +321,25 @@ int RunCommand(const zen::HeapVector<std::string>& args, CommandKind kind)
             {
                 const size_t fileCount = result.dependencies.empty() ? 1u : result.dependencies.size();
                 std::printf("zrlc: full check passed for pipeline '%s' with profile '%s' (%zu %s, %zu inputs, %zu steps, "
-                            "%zu results); offline graph validation complete (device binding deferred to host)\n",
+                            "%zu results, %zu authored features, %zu programs); offline graph validation complete (device "
+                            "binding deferred to host)\n",
                             result.entryPipelineName.c_str(), canonicalProfile.c_str(), fileCount,
                             fileCount == 1u ? "file" : "files", result.candidate.inputs.size(), result.candidate.steps.size(),
-                            result.candidate.results.size());
+                            result.candidate.results.size(), result.authoredFeatures.size(), result.requiredPrograms.size());
+                for (const std::string& deferred : result.deferredChecks)
+                {
+                    std::printf("  deferred: %s\n", deferred.c_str());
+                }
                 exitCode = kExitSuccess;
             }
             else if (kind == CommandKind::eInspect)
             {
                 const std::span<const std::string> deps(result.dependencies.data(), result.dependencies.size());
-                const std::string text = zen::zrl::FormatPipelineInspection(result.candidate, result.entryPipelineName,
-                                                                            canonicalProfile, deps, false);
+                const std::span<const std::string> progs(result.requiredPrograms.data(), result.requiredPrograms.size());
+                const std::span<const std::string> authored(result.authoredFeatures.data(), result.authoredFeatures.size());
+                const std::span<const std::string> deferred(result.deferredChecks.data(), result.deferredChecks.size());
+                const std::string                  text = zen::zrl::FormatPipelineInspection(
+                    result.candidate, result.entryPipelineName, canonicalProfile, deps, false, progs, authored, deferred);
                 std::fwrite(text.data(), 1u, text.size(), stdout);
                 exitCode = kExitSuccess;
             }

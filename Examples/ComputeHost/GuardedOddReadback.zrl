@@ -1,0 +1,55 @@
+// M4 bounds-checked compute + transfer pipeline supporting arbitrary odd element counts.
+
+feature GuardedPatternReadback
+{
+    input  readback: ReadbackBuffer;
+    input  count:    uint32;
+    output data:     buffer;
+
+    setting groupSize: uint32 = 64 range 64 .. 64;
+
+    transient pattern: buffer
+    {
+        size:  count * 4;
+        usage: [StorageBuffer, TransferSrcBuffer];
+    };
+
+    import dst = buffer(readback, contents: undefined);
+
+    version patternWritten = next(pattern);
+    version dstWritten     = next(dst);
+
+    pass GenerateGuarded: compute
+    {
+        program: "WritePatternGuarded";
+        allow_culling;
+        bind storage_buffer("Pattern") = patternWritten full_write;
+        bind value("Params")           = count;
+        dispatch(ceil_div(count, setting.groupSize), 1, 1)
+            workgroup(setting.groupSize, 1, 1);
+    }
+
+    pass CopyToReadback: transfer
+    {
+        copy_buffer(patternWritten -> dstWritten,
+                    src_offset: 0,
+                    dst_offset: 0,
+                    size:       count * 4);
+    }
+
+    output data = dstWritten;
+}
+
+pipeline GuardedOddReadback
+{
+    input readback: ReadbackBuffer;
+    input count:    uint32;
+
+    step Effect: GuardedPatternReadback
+    {
+        readback = readback;
+        count    = count;
+    }
+
+    result Effect.data;
+}

@@ -137,13 +137,16 @@ CompileResult Compiler::Compile(const SourceInput&               input,
             }
             if (!sink.HasErrors() && !sink.ShouldStop() && !program.modules.empty())
             {
-                rc::RenderPipeline lowered;
-                std::string        entryName;
+                detail::LoweredArtifacts artifacts;
                 if (detail::LowerAndValidatePipeline(program, resolution, hostRegistry, availableCapabilities, options, sink,
-                                                     lowered, entryName))
+                                                     artifacts))
                 {
-                    result.candidate         = std::move(lowered);
-                    result.entryPipelineName = std::move(entryName);
+                    result.candidate           = std::move(artifacts.pipeline);
+                    result.entryPipelineName   = std::move(artifacts.entryPipelineName);
+                    result.hasAuthoredFeatures = artifacts.hasAuthoredFeatures;
+                    result.authoredFeatures    = std::move(artifacts.authoredFeatures);
+                    result.requiredPrograms    = std::move(artifacts.requiredPrograms);
+                    result.deferredChecks      = std::move(artifacts.deferredChecks);
                 }
             }
         }
@@ -186,6 +189,70 @@ CompileResult Compiler::CompileFile(std::string_view                 filePath,
             result     = Compile(input, hostRegistry, availableCapabilities, options);
         }
     }
+    return result;
+}
+
+CompileResult Compiler::CompileFeatureLibrary(const SourceInput&               input,
+                                              const rc::RenderFeatureRegistry& hostRegistry,
+                                              const CompileOptions&            options) const
+{
+    CompileResult result;
+    result.syntaxOnly = false;
+    FileSystemSourceResolver defaultResolver;
+    const SourceResolver&    activeResolver = options.resolver != nullptr ? *options.resolver : defaultResolver;
+    detail::DiagnosticSink   sink(result.diagnostics, options.limits.maxDiagnostics);
+
+    {
+        detail::LoadedProgram     program = detail::LoadProgram(input, options, activeResolver, sink);
+        detail::ProgramResolution resolution;
+        result.dependencies = std::move(program.dependencies);
+        if (!sink.ShouldStop() && !program.modules.empty())
+        {
+            detail::CheckProgramSyntaxAndNames(program, options, sink, &resolution);
+        }
+        if (!sink.HasErrors() && !sink.ShouldStop() && !program.modules.empty())
+        {
+            detail::LoweredArtifacts artifacts;
+            if (detail::LowerFeatureLibrary(program, resolution, hostRegistry, options, sink, artifacts))
+            {
+                result.candidate           = std::move(artifacts.pipeline);
+                result.hasAuthoredFeatures = artifacts.hasAuthoredFeatures;
+                result.authoredFeatures    = std::move(artifacts.authoredFeatures);
+                result.requiredPrograms    = std::move(artifacts.requiredPrograms);
+                result.deferredChecks      = std::move(artifacts.deferredChecks);
+            }
+        }
+    }
+
+    result.diagnosticsTruncated = sink.IsTruncated();
+    result.status               = sink.HasErrors() ? CompileStatus::eFailed : CompileStatus::eSuccess;
+    return result;
+}
+
+CompileResult Compiler::CompileFeatureLibraryFile(std::string_view                 filePath,
+                                                  const rc::RenderFeatureRegistry& hostRegistry,
+                                                  const CompileOptions&            options) const
+{
+    CompileResult             result;
+    FileSystemSourceResolver  defaultResolver;
+    const SourceResolver&     activeResolver = options.resolver != nullptr ? *options.resolver : defaultResolver;
+    const SourceResolveResult loaded         = activeResolver.ReadFile(filePath, options.limits.maxFileBytes);
+
+    if (loaded.status != SourceResolveStatus::eOk)
+    {
+        detail::DiagnosticSink sink(result.diagnostics, options.limits.maxDiagnostics);
+        EmitResolveFailure(loaded, filePath, sink);
+        result.diagnosticsTruncated = sink.IsTruncated();
+        result.status               = CompileStatus::eFailed;
+    }
+    else
+    {
+        SourceInput input;
+        input.path = loaded.canonicalPath;
+        input.text = loaded.text;
+        result     = CompileFeatureLibrary(input, hostRegistry, options);
+    }
+
     return result;
 }
 } // namespace zen::zrl

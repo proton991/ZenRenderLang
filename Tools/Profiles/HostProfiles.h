@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ZenRenderLang/HostContracts.h"
 #include "ZenRender/Renderer/Renderer.h"
 #include <string>
 #include <string_view>
@@ -20,11 +21,18 @@ public:
 // - Features: ClearTarget plus native ZenRender::Features CopyTexture and TextureInput
 bool RegisterTwoViewsProfile(rc::RenderFeatureRegistry& registry, std::string& outError);
 
-// Resolves a named CLI/test profile ("minimal", "two-views", and optionally "stock").
+// Registers the M4 Compute/Transfer host profile (offline CPU metadata + ReadbackBuffer/RawBuffer host types):
+// - Custom host types: "ReadbackBuffer" (RHIResourcePtr<RHIBuffer>), "RawBuffer" (RHIBuffer*)
+// - Programs: "WritePattern" (unguarded 64x1x1), "WritePatternGuarded" (guarded 64x1x1 + Params),
+//             "AddOffsetGuarded" (guarded 64x1x1 + Params + OffsetParams), "FillImageGuarded" (guarded 8x8x1 + Params)
+bool RegisterComputeProfile(rc::RenderFeatureRegistry& registry, HostContract& outHostContract, std::string& outError);
+
+// Resolves a named CLI/test profile ("minimal", "two-views", "compute", "compute-readback", and optionally "stock").
 bool BuildHostProfileRegistry(std::string_view           profileName,
                               rc::RenderFeatureRegistry& outRegistry,
                               std::string&               outCanonicalName,
-                              std::string&               outError);
+                              std::string&               outError,
+                              HostContract*              outHostContract = nullptr);
 
 bool HasStockProfileSupport();
 } // namespace zen::zrl::profiles

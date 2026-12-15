@@ -93,3 +93,9 @@ Minimal 11/11, full 12/12 Release unit, GPU 4/4 Vulkan RTX 5080 621.47, inline/t
 Baseline 8881221. Reviewed tree 68441f1cc57a5a91fcde4cd88a47c51a0edaaf7f.
 
 15/15 Release unit, 8/8 GPU. Matched 128x128 PBR and fourth settled hardware GI, sky on/off, inline/threaded and async off/on. All 48 full buffer comparisons exact (native repeat, flat ZRL, GI subgraph). Probe age 3. PBR 7 live passes, GI 44. In grouped queue mode 1 and 13 groups respectively. Unchanged normalized passes, accesses, versions and dependencies. Verified server policy negatives and rejected Lighting.sources at 123:9. My same-name nested alias case failed before the review fix. Reserving the outer name before recursive lowering fixed it, including deterministic binary save and expanded Outer/Inner/Copy. Evidence .review/m3-{unit,gpu,cli}.log, m3-files.sha256 and m3-inventory.txt. External ZenRender GI shader and ZenTest diffs changed since M0, compared both paths in one binary/shader set. Compute fallback GI was not selected.
+
+## M4 · Accepted
+
+Baseline f0983ca. Reviewed tree 40fe1a977fee9dd34c70547e89d2917698d10ac5.
+
+19/19 Release unit, 4/4 ComputeTransferGpu. Same unchanged ComputeHost binary ran imported ComputeReadback and independent .review/probes/pattern.zrl. Both wrote 256/256 exact values (3, 2179 at midpoint, 4338 last), one compute + transfer, one dependency, final imported version. Guarded 1/65/133, two-feature offset and 19x13 image matched. Adversarial coverage fixes constrain dispatch dimensionality, guard counts, scalar kind, physical aliases and unsupported texture views. Bounded binary expression depth. Removed unsafe partial reuse key and split lowering, evaluation and runtime. Manager checks in .review/m4.py, m4-cli.log, m4host-final.log, m4-unit.log, m4-gpu.log, m4-files.sha256. Binary export of authored programs rejected. See m4fix and m4views for revised tests.

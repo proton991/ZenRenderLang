@@ -965,6 +965,136 @@ private:
                 }
             }
         }
+        else
+        {
+            CheckPassBodySyntax(feat);
+        }
+    }
+
+    void RecordPassSymbol(HeapVector<std::string_view>& symbolNames,
+                          HeapVector<SourceSpan>&       symbolSpans,
+                          std::string_view              featureName,
+                          std::string_view              name,
+                          const SourceSpan&             span,
+                          std::string_view              kindLabel)
+    {
+        bool duplicate = false;
+        for (size_t i = 0u; i < symbolNames.size(); ++i)
+        {
+            if (symbolNames[i] == name)
+            {
+                EmitDuplicateDiagnostic(m_sink, "ZRL5004", span, symbolSpans[i], kindLabel, name, featureName, name);
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate)
+        {
+            symbolNames.push_back(name);
+            symbolSpans.push_back(span);
+        }
+    }
+
+    void CheckPassBodySyntax(const AstFeatureDecl& feat)
+    {
+        HeapVector<std::string_view> symbolNames;
+        HeapVector<SourceSpan>       symbolSpans;
+
+        for (const AstPortDecl& inPort : feat.inputs)
+        {
+            symbolNames.push_back(inPort.name.name);
+            symbolSpans.push_back(inPort.name.span);
+        }
+        for (const AstImportResDecl& imp : feat.importResources)
+        {
+            RecordPassSymbol(symbolNames, symbolSpans, feat.name.name, imp.name.name, imp.name.span, "imported resource");
+            if (FindPort(feat.inputs, imp.inputPin.name) == nullptr)
+            {
+                m_sink.EmitError(DiagnosticPhase::eResolve, "ZRL5005", imp.inputPin.span,
+                                 "Resource import references undeclared feature input '" + imp.inputPin.name + "'",
+                                 feat.name.name, imp.name.name);
+            }
+        }
+        for (const AstTransientResDecl& tr : feat.transientResources)
+        {
+            RecordPassSymbol(symbolNames, symbolSpans, feat.name.name, tr.name.name, tr.name.span, "transient resource");
+        }
+        for (const AstHistoryResDecl& hist : feat.historyResources)
+        {
+            RecordPassSymbol(symbolNames, symbolSpans, feat.name.name, hist.name.name, hist.name.span, "history resource");
+        }
+        for (const AstVersionDecl& ver : feat.versions)
+        {
+            RecordPassSymbol(symbolNames, symbolSpans, feat.name.name, ver.name.name, ver.name.span, "resource version");
+        }
+
+        for (size_t i = 0u; i < feat.passes.size(); ++i)
+        {
+            const AstPassDecl& pass = feat.passes[i];
+            for (size_t j = 0u; j < i; ++j)
+            {
+                if (feat.passes[j].name.name == pass.name.name)
+                {
+                    EmitDuplicateDiagnostic(m_sink, "ZRL5006", pass.name.span, feat.passes[j].name.span, "pass", pass.name.name,
+                                            feat.name.name);
+                    break;
+                }
+            }
+            const std::string passPath = feat.name.name + "/" + pass.name.name;
+            for (size_t b = 0u; b < pass.binds.size(); ++b)
+            {
+                for (size_t k = 0u; k < b; ++k)
+                {
+                    if (pass.binds[k].glslName.value == pass.binds[b].glslName.value)
+                    {
+                        EmitDuplicateDiagnostic(m_sink, "ZRL5030", pass.binds[b].glslName.span, pass.binds[k].glslName.span,
+                                                "shader binding", pass.binds[b].glslName.value, passPath,
+                                                pass.binds[b].glslName.value);
+                        break;
+                    }
+                }
+            }
+        }
+
+        for (size_t i = 0u; i < feat.passOutputs.size(); ++i)
+        {
+            const AstPassOutput& outBind = feat.passOutputs[i];
+            if (FindPort(feat.outputs, outBind.outputName.name) == nullptr)
+            {
+                m_sink.EmitError(DiagnosticPhase::eResolve, "ZRL3017", outBind.outputName.span,
+                                 "Pass output binds undeclared feature output '" + outBind.outputName.name + "'",
+                                 feat.name.name, outBind.outputName.name);
+            }
+            for (size_t j = 0u; j < i; ++j)
+            {
+                if (feat.passOutputs[j].outputName.name == outBind.outputName.name)
+                {
+                    EmitDuplicateDiagnostic(m_sink, "ZRL3018", outBind.outputName.span, feat.passOutputs[j].outputName.span,
+                                            "pass output binding", outBind.outputName.name, feat.name.name,
+                                            outBind.outputName.name);
+                    break;
+                }
+            }
+        }
+
+        for (const AstPortDecl& outPort : feat.outputs)
+        {
+            bool bound = false;
+            for (const AstPassOutput& outBind : feat.passOutputs)
+            {
+                if (outBind.outputName.name == outPort.name.name)
+                {
+                    bound = true;
+                    break;
+                }
+            }
+            if (!bound)
+            {
+                m_sink.EmitError(DiagnosticPhase::eResolve, "ZRL3019", outPort.name.span,
+                                 "Feature output '" + outPort.name.name + "' has no 'output' binding", feat.name.name,
+                                 outPort.name.name);
+            }
+        }
     }
 
     void CheckPipeline(size_t moduleIndex, const AstPipelineDecl& pipeline)

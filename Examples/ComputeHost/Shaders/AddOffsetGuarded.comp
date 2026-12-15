@@ -1,0 +1,28 @@
+#version 460
+
+layout(local_size_x = 64) in;
+layout(set = 1, binding = 0, std430) readonly buffer InputPattern
+{
+    uint srcValues[];
+};
+layout(set = 1, binding = 1, std430) writeonly buffer OutputPattern
+{
+    uint dstValues[];
+};
+layout(set = 1, binding = 2) uniform Params
+{
+    uint elementCount;
+};
+layout(set = 1, binding = 3) uniform OffsetParams
+{
+    uint addOffset;
+};
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index < elementCount)
+    {
+        dstValues[index] = srcValues[index] + addOffset;
+    }
+}

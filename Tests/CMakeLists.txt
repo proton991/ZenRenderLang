@@ -21,14 +21,26 @@ if(TARGET zrlc)
         ZRL_CLI_PATH="$<TARGET_FILE:zrlc>")
 endif()
 
+add_executable(ZenRenderLangAuthoredComputeTransferTests AuthoredComputeTransferTests.cpp)
+target_link_libraries(ZenRenderLangAuthoredComputeTransferTests PRIVATE ZenRenderLang::Compiler ZenRenderLangHostProfiles)
+target_compile_definitions(ZenRenderLangAuthoredComputeTransferTests PRIVATE
+    ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
+if(TARGET zrlc)
+    target_compile_definitions(ZenRenderLangAuthoredComputeTransferTests PRIVATE
+        ZRL_CLI_PATH="$<TARGET_FILE:zrlc>")
+endif()
+
 if(MSVC)
     target_compile_options(ZenRenderLangSkeletonTests PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(ZenRenderLangFrontendTests PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(ZenRenderLangCompositionTests PRIVATE /W4 /permissive- /utf-8)
+    target_compile_options(ZenRenderLangAuthoredComputeTransferTests PRIVATE /W4 /permissive- /utf-8)
 else()
     target_compile_options(ZenRenderLangSkeletonTests PRIVATE -Wall -Wextra)
     target_compile_options(ZenRenderLangFrontendTests PRIVATE -Wall -Wextra)
     target_compile_options(ZenRenderLangCompositionTests PRIVATE -Wall -Wextra)
+    target_compile_options(ZenRenderLangAuthoredComputeTransferTests PRIVATE -Wall -Wextra)
 endif()
 
 add_test(NAME ZenRenderLangSkeletonTests COMMAND ZenRenderLangSkeletonTests)
@@ -39,6 +51,9 @@ set_tests_properties(ZenRenderLangFrontendTests PROPERTIES LABELS unit)
 
 add_test(NAME ZenRenderLangCompositionTests COMMAND ZenRenderLangCompositionTests)
 set_tests_properties(ZenRenderLangCompositionTests PROPERTIES LABELS unit)
+
+add_test(NAME ZenRenderLangAuthoredComputeTransferTests COMMAND ZenRenderLangAuthoredComputeTransferTests)
+set_tests_properties(ZenRenderLangAuthoredComputeTransferTests PROPERTIES LABELS unit)
 
 if(TARGET zrlc)
     add_test(NAME ZenRenderLangCliVersion COMMAND zrlc --version)
@@ -71,10 +86,25 @@ if(TARGET zrlc)
         LABELS unit
         PASS_REGULAR_EXPRESSION "syntax-only check passed")
 
-    add_test(NAME ZenRenderLangCliCheckSpec04RejectsPassBody COMMAND zrlc check "${CMAKE_SOURCE_DIR}/Examples/Spec/04_two_pass_effect.zrl")
-    set_tests_properties(ZenRenderLangCliCheckSpec04RejectsPassBody PROPERTIES
+    add_test(NAME ZenRenderLangCliCheckSpec04SyntaxOnly COMMAND zrlc check --syntax-only "${CMAKE_SOURCE_DIR}/Examples/Spec/04_two_pass_effect.zrl")
+    set_tests_properties(ZenRenderLangCliCheckSpec04SyntaxOnly PROPERTIES
+        LABELS unit
+        PASS_REGULAR_EXPRESSION "syntax-only check passed")
+
+    add_test(NAME ZenRenderLangCliCheckSpec04RejectsRasterInM4 COMMAND zrlc check --profile compute "${CMAKE_SOURCE_DIR}/Examples/Spec/04_two_pass_effect.zrl")
+    set_tests_properties(ZenRenderLangCliCheckSpec04RejectsRasterInM4 PROPERTIES
         LABELS unit
         WILL_FAIL TRUE)
+
+    add_test(NAME ZenRenderLangCliCheckComputeReadback COMMAND zrlc check --profile compute "${CMAKE_SOURCE_DIR}/Examples/ComputeHost/ComputeReadback.zrl")
+    set_tests_properties(ZenRenderLangCliCheckComputeReadback PROPERTIES
+        LABELS unit
+        PASS_REGULAR_EXPRESSION "full check passed for pipeline 'ComputeReadback' with profile 'compute'")
+
+    add_test(NAME ZenRenderLangCliInspectComputeReadback COMMAND zrlc inspect --profile compute "${CMAKE_SOURCE_DIR}/Examples/ComputeHost/ComputeReadback.zrl")
+    set_tests_properties(ZenRenderLangCliInspectComputeReadback PROPERTIES
+        LABELS unit
+        PASS_REGULAR_EXPRESSION "Required programs \\(1\\):")
 endif()
 
 if(ZRL_BUILD_STOCK_PROFILE)
@@ -134,6 +164,30 @@ if(ZRL_BUILD_GPU_TESTS)
             set_tests_properties("${test_name}" PROPERTIES LABELS gpu RUN_SERIAL TRUE)
         endforeach()
     endforeach()
+
+    if(TARGET ZenRenderLangComputeHost)
+        add_executable(ZenRenderLangComputeTransferGpuTests ComputeTransferGpuTests.cpp)
+        add_dependencies(ZenRenderLangComputeTransferGpuTests ZenRenderLangComputeShaders ZenRenderLangComputeHost)
+        target_link_libraries(ZenRenderLangComputeTransferGpuTests PRIVATE ZenRenderLang::Compiler ZenRender::Features ZenRHI::Vulkan)
+        target_compile_definitions(ZenRenderLangComputeTransferGpuTests PRIVATE
+            ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+            ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp"
+            ZRL_COMPUTE_SHADER_DIR="${ZRL_COMPUTE_SHADER_DIR}"
+            ZRL_COMPUTE_HOST_PATH="$<TARGET_FILE:ZenRenderLangComputeHost>")
+        if(MSVC)
+            target_compile_options(ZenRenderLangComputeTransferGpuTests PRIVATE /W4 /permissive- /utf-8)
+        else()
+            target_compile_options(ZenRenderLangComputeTransferGpuTests PRIVATE -Wall -Wextra)
+        endif()
+
+        foreach(exec_mode IN ITEMS inline threaded)
+            foreach(async_mode IN ITEMS off on)
+                set(test_name "ZenRenderLangComputeTransferGpu.${exec_mode}.async_${async_mode}")
+                add_test(NAME "${test_name}" COMMAND ZenRenderLangComputeTransferGpuTests "--${exec_mode}" --async "${async_mode}")
+                set_tests_properties("${test_name}" PROPERTIES LABELS gpu RUN_SERIAL TRUE)
+            endforeach()
+        endforeach()
+    endif()
 
     if(ZRL_BUILD_STOCK_PROFILE)
         add_executable(ZenRenderLangStockSceneGpuTests StockSceneGpuTests.cpp)

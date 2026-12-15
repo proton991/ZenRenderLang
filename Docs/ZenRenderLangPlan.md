@@ -168,10 +168,10 @@ Execute in order. Each milestone is a reviewable change. Commit or otherwise ide
 
 ### M4 · Implement features with compute and transfer passes
 
-- [ ] Add pass-body parsing, typed resources, transient allocation, host import, checked extents, bindings, explicit writes, direct dispatch and copy operations. Start with a narrow host contract for borrowed program metadata and device-backed objects.
-- [ ] Register ordinary feature factories that retain immutable descriptions. Make a new source-defined feature callable from another file and a native pipeline. Use the generic Renderer for these tests. The stock server does not accept arbitrary external factories.
-- [ ] Reproduce [ComputeReadback](../../ZenEngine/ZenRender/Example/ComputeReadback.cpp) using the existing [WritePattern shader](../../ZenEngine/ZenRender/Example/WritePattern.comp). Register a stable host buffer type for the readback destination. Supply four groups of 64 threads for exactly 256 elements. Publish the final imported copy version.
-- [ ] Try a missing binding, a wrong storage type, an out-of-range copy, an unwritten read, a stale handle, a transient root result and an over-dispatch of the unguarded shader. Use a separately bounds-checked fixture for odd sizes.
+- [x] Add pass-body parsing, typed resources, transient allocation, host import, checked extents, bindings, explicit writes, direct dispatch and copy operations. Start with a narrow host contract for borrowed program metadata and device-backed objects.
+- [x] Register ordinary feature factories that retain immutable descriptions. Make a new source-defined feature callable from another file and a native pipeline. Use the generic Renderer for these tests. The stock server does not accept arbitrary external factories.
+- [x] Reproduce [ComputeReadback](../../ZenEngine/ZenRender/Example/ComputeReadback.cpp) using the existing [WritePattern shader](../../ZenEngine/ZenRender/Example/WritePattern.comp). Register a stable host buffer type for the readback destination. Supply four groups of 64 threads for exactly 256 elements. Publish the final imported copy version.
+- [x] Try a missing binding, a wrong storage type, an out-of-range copy, an unwritten read, a stale handle, a transient root result and an over-dispatch of the unguarded shader. Use a separately bounds-checked fixture for odd sizes.
 
 **Review gate** — Verify all 256 values equal `17 * i + 3` after GPU completion. Inspect the producer, copy, accesses and versions. Change the source-defined effect and rerun with the same application binary. Confirm that invalid descriptions fail safely without publishing output.
 

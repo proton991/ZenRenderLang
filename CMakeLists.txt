@@ -80,10 +80,14 @@ add_library(ZenRenderLangCompiler STATIC
     Source/Diagnostics.cpp
     Source/DiagnosticSink.cpp
     Source/SourceResolver.cpp
+    Source/HostContracts.cpp
     Source/Lexer.cpp
     Source/Parser.cpp
     Source/ModuleLoader.cpp
     Source/SyntaxChecker.cpp
+    Source/AuthoredFeatureEval.cpp
+    Source/AuthoredFeatureRuntime.cpp
+    Source/AuthoredFeature.cpp
     Source/PipelineLowerer.cpp
     Source/PipelineExport.cpp
     Source/Compiler.cpp)
@@ -110,13 +114,16 @@ if(ZRL_BUILD_CLI OR ZRL_BUILD_TESTS)
     add_subdirectory(Tools)
 endif()
 
+if(ZRL_BUILD_EXAMPLES)
+    add_subdirectory(Examples/MinimalConsumer)
+    if(ZRL_BUILD_GPU_TESTS AND TARGET ZenRHI::Vulkan)
+        add_subdirectory(Examples/ComputeHost)
+    endif()
+endif()
+
 if(ZRL_BUILD_TESTS)
     enable_testing()
     add_subdirectory(Tests)
-endif()
-
-if(ZRL_BUILD_EXAMPLES)
-    add_subdirectory(Examples/MinimalConsumer)
 endif()
 
 if(ZRL_INSTALL)

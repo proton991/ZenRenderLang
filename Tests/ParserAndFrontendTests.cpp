@@ -145,22 +145,8 @@ bool TestSpecExamples()
     bool ok = Expect(ex1.Succeeded() && ex1.syntaxOnly && ex1.diagnostics.empty(), "Spec example 01 passes syntax-only check")
            && Expect(ex2.Succeeded() && ex2.syntaxOnly && ex2.diagnostics.empty(), "Spec example 02 passes syntax-only check")
            && Expect(ex3.Succeeded() && ex3.syntaxOnly && ex3.diagnostics.empty(), "Spec example 03 library passes check")
-           && Expect(!ex4.Succeeded() && HasDiagnostic(ex4, "ZRL5001"),
-                     "Spec example 04 pass bodies are explicitly rejected in M1 with ZRL5001");
-
-    if (ok)
-    {
-        uint32_t passBodyErrors = 0u;
-        for (const zen::zrl::Diagnostic& diag : ex4.diagnostics)
-        {
-            if (diag.id == "ZRL5001")
-            {
-                ++passBodyErrors;
-            }
-        }
-        ok = Expect(passBodyErrors == 2u && ex4.diagnostics.size() == 2u,
-                    "Spec example 04 emits exactly 2 ZRL5001 diagnostics and recovers cleanly for TwoPassDemo");
-    }
+           && Expect(ex4.Succeeded() && ex4.syntaxOnly && ex4.diagnostics.empty(),
+                     "Spec example 04 pass bodies parse cleanly under syntax-only check");
 
     return ok;
 }

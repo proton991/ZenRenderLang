@@ -7,6 +7,135 @@
 
 namespace zen::zrl::profiles
 {
+namespace
+{
+ProgramContract MakeWritePatternContract()
+{
+    ProgramContract prog;
+    prog.name           = "WritePattern";
+    prog.stages         = RHIFlags<RHIShaderStageFlagBits>(RHIShaderStageFlagBits::eCompute);
+    prog.workgroupSize  = {64u, 1u, 1u};
+    prog.dispatchDomain = DispatchDomain::e1D;
+    prog.boundsChecked  = false;
+    prog.revision       = 1u;
+
+    ProgramBindingContract pattern;
+    pattern.name            = "Pattern";
+    pattern.kind            = ProgramBindingKind::eStorageBuffer;
+    pattern.readable        = false;
+    pattern.writable        = true;
+    pattern.elementByteSize = 4u;
+    prog.bindings.push_back(std::move(pattern));
+    return prog;
+}
+
+ProgramContract MakeWritePatternGuardedContract()
+{
+    ProgramContract prog;
+    prog.name                = "WritePatternGuarded";
+    prog.stages              = RHIFlags<RHIShaderStageFlagBits>(RHIShaderStageFlagBits::eCompute);
+    prog.workgroupSize       = {64u, 1u, 1u};
+    prog.dispatchDomain      = DispatchDomain::e1D;
+    prog.boundsChecked       = true;
+    prog.elementCountBinding = "Params";
+    prog.revision            = 1u;
+
+    ProgramBindingContract pattern;
+    pattern.name            = "Pattern";
+    pattern.kind            = ProgramBindingKind::eStorageBuffer;
+    pattern.readable        = false;
+    pattern.writable        = true;
+    pattern.elementByteSize = 4u;
+    prog.bindings.push_back(std::move(pattern));
+
+    ProgramBindingContract params;
+    params.name            = "Params";
+    params.kind            = ProgramBindingKind::eValue;
+    params.readable        = true;
+    params.writable        = false;
+    params.valueByteSize   = 4u;
+    params.valueScalarKind = ProgramValueScalarKind::eUInt32;
+    prog.bindings.push_back(std::move(params));
+    return prog;
+}
+
+ProgramContract MakeAddOffsetGuardedContract()
+{
+    ProgramContract prog;
+    prog.name                = "AddOffsetGuarded";
+    prog.stages              = RHIFlags<RHIShaderStageFlagBits>(RHIShaderStageFlagBits::eCompute);
+    prog.workgroupSize       = {64u, 1u, 1u};
+    prog.dispatchDomain      = DispatchDomain::e1D;
+    prog.boundsChecked       = true;
+    prog.elementCountBinding = "Params";
+    prog.revision            = 1u;
+
+    ProgramBindingContract src;
+    src.name            = "InputPattern";
+    src.kind            = ProgramBindingKind::eStorageBuffer;
+    src.readable        = true;
+    src.writable        = false;
+    src.elementByteSize = 4u;
+    prog.bindings.push_back(std::move(src));
+
+    ProgramBindingContract dst;
+    dst.name            = "OutputPattern";
+    dst.kind            = ProgramBindingKind::eStorageBuffer;
+    dst.readable        = false;
+    dst.writable        = true;
+    dst.elementByteSize = 4u;
+    prog.bindings.push_back(std::move(dst));
+
+    ProgramBindingContract count;
+    count.name            = "Params";
+    count.kind            = ProgramBindingKind::eValue;
+    count.readable        = true;
+    count.writable        = false;
+    count.valueByteSize   = 4u;
+    count.valueScalarKind = ProgramValueScalarKind::eUInt32;
+    prog.bindings.push_back(std::move(count));
+
+    ProgramBindingContract offset;
+    offset.name            = "OffsetParams";
+    offset.kind            = ProgramBindingKind::eValue;
+    offset.readable        = true;
+    offset.writable        = false;
+    offset.valueByteSize   = 4u;
+    offset.valueScalarKind = ProgramValueScalarKind::eUInt32;
+    prog.bindings.push_back(std::move(offset));
+    return prog;
+}
+
+ProgramContract MakeFillImageGuardedContract()
+{
+    ProgramContract prog;
+    prog.name           = "FillImageGuarded";
+    prog.stages         = RHIFlags<RHIShaderStageFlagBits>(RHIShaderStageFlagBits::eCompute);
+    prog.workgroupSize  = {8u, 8u, 1u};
+    prog.dispatchDomain = DispatchDomain::e2D;
+    prog.boundsChecked  = true;
+    prog.revision       = 1u;
+
+    ProgramBindingContract img;
+    img.name               = "OutImage";
+    img.kind               = ProgramBindingKind::eStorageImage;
+    img.readable           = false;
+    img.writable           = true;
+    img.storageImageFormat = DataFormat::eR8G8B8A8UNORM;
+    prog.bindings.push_back(std::move(img));
+
+    ProgramBindingContract bias;
+    bias.name            = "BiasParams";
+    bias.kind            = ProgramBindingKind::eValue;
+    bias.readable        = true;
+    bias.writable        = false;
+    bias.valueByteSize   = 4u;
+    bias.valueScalarKind = ProgramValueScalarKind::eUInt32;
+    prog.bindings.push_back(std::move(bias));
+    return prog;
+}
+} // namespace
+
 rc::RenderFeatureType ClearTargetFeature::Type()
 {
     return {
@@ -47,20 +176,59 @@ bool RegisterTwoViewsProfile(rc::RenderFeatureRegistry& registry, std::string& o
     return ok;
 }
 
+bool RegisterComputeProfile(rc::RenderFeatureRegistry& registry, HostContract& outHostContract, std::string& outError)
+{
+    outError.clear();
+    outHostContract = HostContract{};
+
+    const bool ok   = registry.RegisterHost<RHIResourcePtr<RHIBuffer>>("ReadbackBuffer")
+                   && registry.RegisterHost<RHIBuffer*>("RawBuffer") && registry.RegisterHost<RHITexture*>("RawTexture")
+                   && registry.RegisterHost<Color>("Color") && rc::features::RegisterCopyTexture(registry)
+                   && rc::features::RegisterTextureInput(registry);
+    if (!ok)
+    {
+        outError = "Failed to register Compute host profile registry contracts";
+    }
+    else
+    {
+        outHostContract.programs.push_back(MakeWritePatternContract());
+        outHostContract.programs.push_back(MakeWritePatternGuardedContract());
+        outHostContract.programs.push_back(MakeAddOffsetGuardedContract());
+        outHostContract.programs.push_back(MakeFillImageGuardedContract());
+        outHostContract.requireProgramContracts = true;
+    }
+    return ok;
+}
+
 bool BuildHostProfileRegistry(std::string_view           profileName,
                               rc::RenderFeatureRegistry& outRegistry,
                               std::string&               outCanonicalName,
-                              std::string&               outError)
+                              std::string&               outError,
+                              HostContract*              outHostContract)
 {
     bool ok     = false;
     outRegistry = rc::RenderFeatureRegistry{};
     outCanonicalName.clear();
     outError.clear();
+    if (outHostContract != nullptr)
+    {
+        *outHostContract = HostContract{};
+    }
 
     if (profileName.empty() || profileName == "minimal" || profileName == "two-views")
     {
         outCanonicalName = (profileName == "two-views") ? "two-views" : "minimal";
         ok               = RegisterTwoViewsProfile(outRegistry, outError);
+    }
+    else if (profileName == "compute" || profileName == "compute-readback")
+    {
+        outCanonicalName = "compute";
+        HostContract localContract;
+        ok = RegisterComputeProfile(outRegistry, localContract, outError);
+        if (ok && outHostContract != nullptr)
+        {
+            *outHostContract = std::move(localContract);
+        }
     }
     else if (profileName == "stock")
     {
@@ -83,9 +251,9 @@ bool BuildHostProfileRegistry(std::string_view           profileName,
     else
     {
         outError = "Unknown host profile '" + std::string(profileName)
-                 + "'; supported profiles are 'minimal' (alias 'two-views')"
+                 + "'; supported profiles are 'minimal' (alias 'two-views'), 'compute' (alias 'compute-readback')"
 #if defined(ZRL_HAS_STOCK_PROFILE)
-                 + " and 'stock'"
+                 + ", and 'stock'"
 #endif
             ;
     }

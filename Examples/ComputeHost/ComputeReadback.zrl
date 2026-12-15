@@ -1,0 +1,16 @@
+// M4 ComputeReadback pipeline using WritePattern (4 x 64 = 256 elements).
+// Imports PatternReadback from sibling feature library PatternReadbackFeature.zrl.
+
+import "PatternReadbackFeature.zrl";
+
+pipeline ComputeReadback
+{
+    input readback: ReadbackBuffer;
+
+    step Readback: PatternReadback
+    {
+        readback = readback;
+    }
+
+    result Readback.data;
+}
