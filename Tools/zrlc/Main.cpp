@@ -1,3 +1,4 @@
+#include "Profiles/HostProfiles.h"
 #include "ZenRenderLang/Compiler.h"
 #include "ZenFoundation/Templates/HeapVector.h"
 #include <cstdio>
@@ -13,10 +14,28 @@
 
 namespace
 {
-constexpr int kExitSuccess        = 0;
-constexpr int kExitCompileError   = 1;
-constexpr int kExitUsageError     = 2;
-constexpr int kExitNotImplemented = 3;
+constexpr int kExitSuccess      = 0;
+constexpr int kExitCompileError = 1;
+constexpr int kExitUsageError   = 2;
+
+enum class CommandKind : uint8_t
+{
+    eCheck = 0,
+    eBuild,
+    eInspect
+};
+
+struct CommandArgs
+{
+    zen::zrl::CompileOptions     options;
+    zen::HeapVector<zen::NameID> capabilities;
+    std::string                  profileName;
+    bool                         profileExplicit{false};
+    bool                         syntaxOnly{false};
+    bool                         binaryInput{false};
+    std::string                  inputPath;
+    std::string                  outputPath;
+};
 
 void PrintUsage()
 {
@@ -24,27 +43,73 @@ void PrintUsage()
                 "Usage:\n"
                 "  zrlc --version\n"
                 "  zrlc --help\n"
-                "  zrlc check [--syntax-only] [--entry <pipeline>] [-I <dir> | --import-root <dir>]... <file.zrl>\n"
-                "  zrlc build <file.zrl> -o <out.zenpipeline>\n"
-                "  zrlc inspect <file.zrl>\n",
+                "  zrlc check [--syntax-only | --binary] [--profile <minimal|two-views|stock>] [--entry <pipeline>]\n"
+                "             [-I <dir> | --import-root <dir>]... [--capability <name>]... <file>\n"
+                "  zrlc build [--profile <minimal|two-views|stock>] [--entry <pipeline>]\n"
+                "             [-I <dir> | --import-root <dir>]... [--capability <name>]... <file.zrl> -o <out.zenpipeline>\n"
+                "  zrlc inspect [--binary] [--profile <minimal|two-views|stock>] [--entry <pipeline>]\n"
+                "               [-I <dir> | --import-root <dir>]... [--capability <name>]... <file>\n",
                 static_cast<int>(zen::zrl::kVersionString.size()), zen::zrl::kVersionString.data());
 }
 
-int RunCheckCommand(const zen::HeapVector<std::string>& args)
+void PrintDiagnostics(const zen::zrl::CompileResult& result)
 {
-    int                      exitCode = kExitUsageError;
-    zen::zrl::CompileOptions options;
-    options.syntaxOnly = true;
+    for (const zen::zrl::Diagnostic& diagnostic : result.diagnostics)
+    {
+        const std::string formatted = zen::zrl::FormatDiagnostic(diagnostic);
+        std::fprintf(stderr, "%s\n", formatted.c_str());
+    }
+    if (!result.Succeeded() && result.diagnosticsTruncated && result.diagnostics.empty())
+    {
+        std::fprintf(stderr, "error[ZRL0006/input]: Diagnostics truncated; compilation failed closed\n");
+    }
+}
 
-    std::string filePath;
-    bool        usageValid = true;
+bool ParseCommandArgs(const zen::HeapVector<std::string>& args, CommandKind kind, CommandArgs& out)
+{
+    bool valid = true;
+    out        = CommandArgs{};
 
-    for (size_t i = 2u; usageValid && i < args.size(); ++i)
+    for (size_t i = 2u; valid && i < args.size(); ++i)
     {
         const std::string_view arg = args[i];
         if (arg == "--syntax-only")
         {
-            options.syntaxOnly = true;
+            if (kind != CommandKind::eCheck)
+            {
+                std::fprintf(stderr, "zrlc: '--syntax-only' is only valid with 'check'\n");
+                valid = false;
+            }
+            else
+            {
+                out.syntaxOnly = true;
+            }
+        }
+        else if (arg == "--binary")
+        {
+            if (kind == CommandKind::eBuild)
+            {
+                std::fprintf(stderr, "zrlc: '--binary' is not valid with 'build'\n");
+                valid = false;
+            }
+            else
+            {
+                out.binaryInput = true;
+            }
+        }
+        else if (arg == "--profile")
+        {
+            if (i + 1u >= args.size())
+            {
+                std::fprintf(stderr, "zrlc: option '--profile' requires a profile name argument\n");
+                valid = false;
+            }
+            else
+            {
+                ++i;
+                out.profileName     = args[i];
+                out.profileExplicit = true;
+            }
         }
         else if (arg == "-I" || arg == "--import-root")
         {
@@ -52,12 +117,12 @@ int RunCheckCommand(const zen::HeapVector<std::string>& args)
             {
                 std::fprintf(stderr, "zrlc: option '%.*s' requires a directory argument\n", static_cast<int>(arg.size()),
                              arg.data());
-                usageValid = false;
+                valid = false;
             }
             else
             {
                 ++i;
-                options.importRoots.push_back(args[i]);
+                out.options.importRoots.push_back(args[i]);
             }
         }
         else if (arg == "--entry")
@@ -65,52 +130,152 @@ int RunCheckCommand(const zen::HeapVector<std::string>& args)
             if (i + 1u >= args.size())
             {
                 std::fprintf(stderr, "zrlc: option '--entry' requires a pipeline name argument\n");
-                usageValid = false;
+                valid = false;
             }
             else
             {
                 ++i;
-                options.entryPipeline = args[i];
+                out.options.entryPipeline = args[i];
+            }
+        }
+        else if (arg == "--capability")
+        {
+            if (i + 1u >= args.size())
+            {
+                std::fprintf(stderr, "zrlc: option '--capability' requires a capability name argument\n");
+                valid = false;
+            }
+            else
+            {
+                ++i;
+                out.capabilities.push_back(zen::NameID(args[i]));
+            }
+        }
+        else if (arg == "-o" || arg == "--output")
+        {
+            if (kind != CommandKind::eBuild)
+            {
+                std::fprintf(stderr, "zrlc: option '%.*s' is only valid with 'build'\n", static_cast<int>(arg.size()),
+                             arg.data());
+                valid = false;
+            }
+            else if (i + 1u >= args.size())
+            {
+                std::fprintf(stderr, "zrlc: option '%.*s' requires an output file path\n", static_cast<int>(arg.size()),
+                             arg.data());
+                valid = false;
+            }
+            else
+            {
+                ++i;
+                out.outputPath = args[i];
             }
         }
         else if (!arg.empty() && arg[0] == '-')
         {
-            std::fprintf(stderr, "zrlc: unknown check option '%.*s'\n", static_cast<int>(arg.size()), arg.data());
-            usageValid = false;
+            std::fprintf(stderr, "zrlc: unknown option '%.*s'\n", static_cast<int>(arg.size()), arg.data());
+            valid = false;
         }
-        else if (!filePath.empty())
+        else if (!out.inputPath.empty())
         {
-            std::fprintf(stderr, "zrlc: multiple input files specified ('%s' and '%.*s')\n", filePath.c_str(),
+            std::fprintf(stderr, "zrlc: multiple input files specified ('%s' and '%.*s')\n", out.inputPath.c_str(),
                          static_cast<int>(arg.size()), arg.data());
-            usageValid = false;
+            valid = false;
         }
         else
         {
-            filePath = args[i];
+            out.inputPath = args[i];
         }
     }
 
-    if (usageValid && filePath.empty())
+    if (valid && out.syntaxOnly && (out.profileExplicit || out.binaryInput))
     {
-        std::fprintf(stderr, "zrlc: 'check' requires a source file path\n");
-        usageValid = false;
+        std::fprintf(stderr, "zrlc: '--syntax-only' cannot be combined with '--profile' or '--binary'\n");
+        valid = false;
+    }
+    if (valid && out.inputPath.empty())
+    {
+        std::fprintf(stderr, "zrlc: command requires an input file path\n");
+        valid = false;
+    }
+    if (valid && kind == CommandKind::eBuild && out.outputPath.empty())
+    {
+        std::fprintf(stderr, "zrlc: 'build' requires '-o <out.zenpipeline>'\n");
+        valid = false;
     }
 
-    if (!usageValid)
+    out.options.syntaxOnly = out.syntaxOnly;
+    return valid;
+}
+
+int RunBinaryCheckOrInspect(const CommandArgs& parsed, bool inspect)
+{
+    int                            exitCode = kExitCompileError;
+    zen::rc::RenderFeatureRegistry registry;
+    std::string                    canonicalProfile;
+    std::string                    profileError;
+    const std::string_view         requestedProfile =
+        parsed.profileExplicit ? std::string_view(parsed.profileName) : std::string_view("minimal");
+
+    if (!zen::zrl::profiles::BuildHostProfileRegistry(requestedProfile, registry, canonicalProfile, profileError))
     {
-        PrintUsage();
-        exitCode = kExitUsageError;
+        std::fprintf(stderr, "error[ZRL7007/emit]: %s\n", profileError.c_str());
     }
     else
     {
-        zen::zrl::Compiler            compiler;
-        const zen::zrl::CompileResult result = compiler.CheckSyntaxOnlyFile(filePath, options);
-        for (const zen::zrl::Diagnostic& diagnostic : result.diagnostics)
+        zen::rc::RenderPipeline loaded;
+        zen::zrl::Diagnostic    loadDiag;
+        if (!zen::zrl::LoadPipelineBinary(parsed.inputPath, registry, loaded, loadDiag))
         {
-            const std::string formatted = zen::zrl::FormatDiagnostic(diagnostic);
+            const std::string formatted = zen::zrl::FormatDiagnostic(loadDiag);
             std::fprintf(stderr, "%s\n", formatted.c_str());
         }
+        else
+        {
+            zen::rc::RenderDiagnostic          validateDiag;
+            const std::span<const zen::NameID> caps(parsed.capabilities.data(), parsed.capabilities.size());
+            if (!loaded.Validate(validateDiag, caps))
+            {
+                std::fprintf(stderr, "%s: error[ZRL6001/validate]: %s\n", parsed.inputPath.c_str(),
+                             validateDiag.message.c_str());
+            }
+            else
+            {
+                if (inspect)
+                {
+                    const std::string text = zen::zrl::FormatPipelineInspection(loaded, "<binary>", canonicalProfile, {}, true);
+                    std::fwrite(text.data(), 1u, text.size(), stdout);
+                }
+                else
+                {
+                    std::printf("zrlc: binary check passed with profile '%s' (%zu inputs, %zu steps, %zu results); "
+                                "loaded and validated via RenderPipeline::Load\n",
+                                canonicalProfile.c_str(), loaded.inputs.size(), loaded.steps.size(), loaded.results.size());
+                }
+                exitCode = kExitSuccess;
+            }
+        }
+    }
+    return exitCode;
+}
 
+int RunCommand(const zen::HeapVector<std::string>& args, CommandKind kind)
+{
+    int         exitCode = kExitUsageError;
+    CommandArgs parsed;
+    if (!ParseCommandArgs(args, kind, parsed))
+    {
+        PrintUsage();
+    }
+    else if (parsed.binaryInput)
+    {
+        exitCode = RunBinaryCheckOrInspect(parsed, kind == CommandKind::eInspect);
+    }
+    else if (parsed.syntaxOnly)
+    {
+        zen::zrl::Compiler            compiler;
+        const zen::zrl::CompileResult result = compiler.CheckSyntaxOnlyFile(parsed.inputPath, parsed.options);
+        PrintDiagnostics(result);
         if (result.Succeeded())
         {
             const size_t fileCount = result.dependencies.empty() ? 1u : result.dependencies.size();
@@ -121,14 +286,70 @@ int RunCheckCommand(const zen::HeapVector<std::string>& args)
         }
         else
         {
-            if (result.diagnosticsTruncated && result.diagnostics.empty())
-            {
-                std::fprintf(stderr, "error[ZRL0006/input]: Diagnostics truncated; compilation failed closed\n");
-            }
             exitCode = kExitCompileError;
         }
     }
+    else
+    {
+        zen::rc::RenderFeatureRegistry registry;
+        std::string                    canonicalProfile;
+        std::string                    profileError;
+        const std::string_view         requestedProfile =
+            parsed.profileExplicit ? std::string_view(parsed.profileName) : std::string_view("minimal");
 
+        if (!zen::zrl::profiles::BuildHostProfileRegistry(requestedProfile, registry, canonicalProfile, profileError))
+        {
+            std::fprintf(stderr, "error[ZRL7007/emit]: %s\n", profileError.c_str());
+            exitCode = kExitCompileError;
+        }
+        else
+        {
+            zen::zrl::Compiler                 compiler;
+            const std::span<const zen::NameID> caps(parsed.capabilities.data(), parsed.capabilities.size());
+            const zen::zrl::CompileResult      result = compiler.CompileFile(parsed.inputPath, registry, caps, parsed.options);
+            PrintDiagnostics(result);
+
+            if (!result.Succeeded())
+            {
+                exitCode = kExitCompileError;
+            }
+            else if (kind == CommandKind::eCheck)
+            {
+                const size_t fileCount = result.dependencies.empty() ? 1u : result.dependencies.size();
+                std::printf("zrlc: full check passed for pipeline '%s' with profile '%s' (%zu %s, %zu inputs, %zu steps, "
+                            "%zu results); offline graph validation complete (device binding deferred to host)\n",
+                            result.entryPipelineName.c_str(), canonicalProfile.c_str(), fileCount,
+                            fileCount == 1u ? "file" : "files", result.candidate.inputs.size(), result.candidate.steps.size(),
+                            result.candidate.results.size());
+                exitCode = kExitSuccess;
+            }
+            else if (kind == CommandKind::eInspect)
+            {
+                const std::span<const std::string> deps(result.dependencies.data(), result.dependencies.size());
+                const std::string text = zen::zrl::FormatPipelineInspection(result.candidate, result.entryPipelineName,
+                                                                            canonicalProfile, deps, false);
+                std::fwrite(text.data(), 1u, text.size(), stdout);
+                exitCode = kExitSuccess;
+            }
+            else
+            {
+                zen::zrl::Diagnostic saveError;
+                if (zen::zrl::SavePipelineAtomic(result.candidate, parsed.outputPath, saveError))
+                {
+                    std::printf("zrlc: built pipeline '%s' with profile '%s' -> %s (%zu steps, %zu results)\n",
+                                result.entryPipelineName.c_str(), canonicalProfile.c_str(), parsed.outputPath.c_str(),
+                                result.candidate.steps.size(), result.candidate.results.size());
+                    exitCode = kExitSuccess;
+                }
+                else
+                {
+                    const std::string formatted = zen::zrl::FormatDiagnostic(saveError);
+                    std::fprintf(stderr, "%s\n", formatted.c_str());
+                    exitCode = kExitCompileError;
+                }
+            }
+        }
+    }
     return exitCode;
 }
 
@@ -156,13 +377,15 @@ int RunDriver(const zen::HeapVector<std::string>& args)
         }
         else if (command == "check")
         {
-            exitCode = RunCheckCommand(args);
+            exitCode = RunCommand(args, CommandKind::eCheck);
         }
-        else if (command == "build" || command == "inspect")
+        else if (command == "build")
         {
-            std::fprintf(stderr, "error[ZRL0001/emit]: zrlc '%.*s' is not implemented in M1 (planned for M2)\n",
-                         static_cast<int>(command.size()), command.data());
-            exitCode = kExitNotImplemented;
+            exitCode = RunCommand(args, CommandKind::eBuild);
+        }
+        else if (command == "inspect")
+        {
+            exitCode = RunCommand(args, CommandKind::eInspect);
         }
         else
         {

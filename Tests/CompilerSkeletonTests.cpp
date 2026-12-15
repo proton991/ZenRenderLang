@@ -69,8 +69,9 @@ bool TestSyntaxOnlyAndCompileBoundary()
     zen::rc::RenderFeatureRegistry emptyRegistry;
     const zen::zrl::CompileResult  compiled = compiler.Compile(sample, emptyRegistry);
     ok                                      = ok
-                                           && Expect(compiled.status == zen::zrl::CompileStatus::eNotImplemented,
-                                                     "Full Compile still reports eNotImplemented in M1 before M2 lowering");
+                                           && Expect(compiled.status == zen::zrl::CompileStatus::eFailed && !compiled.syntaxOnly && !compiled.diagnostics.empty()
+                                                         && compiled.diagnostics[0].id == "ZRL6001" && compiled.candidate.steps.empty(),
+                                                     "Full Compile validates empty pipeline via RenderPipeline::Validate and reports ZRL6001");
 
     zen::zrl::CompileOptions syntaxOpt;
     syntaxOpt.syntaxOnly                         = true;

@@ -33,6 +33,10 @@ if(NOT TARGET ZenRender::Renderer)
         set(ZENRENDER_BUILD_EXAMPLES OFF CACHE BOOL "Disable nested ZenRender examples" FORCE)
         set(ZENRENDER_BUILD_RENDERER ON CACHE BOOL "Enable ZenRender::Renderer for ZenRenderLang" FORCE)
 
+        if(ZRL_BUILD_CLI OR ZRL_BUILD_TESTS)
+            set(ZENRENDER_BUILD_FEATURES ON CACHE BOOL "Enable ZenRender::Features for CLI and test host profiles" FORCE)
+        endif()
+
         if(ZRL_BUILD_STOCK_PROFILE)
             set(ZENRENDER_BUILD_RENDERCORE ON CACHE BOOL "Enable ZenRender::RenderCore for stock validation" FORCE)
         endif()
@@ -46,12 +50,19 @@ if(NOT TARGET ZenRender::Renderer)
                 "ZenRenderLang ${PROJECT_VERSION} requires ZenRender ${ZRL_ZEN_RELEASE}.x, found ${zenrender_version}")
         endif()
     else()
-        if(ZRL_BUILD_STOCK_PROFILE)
-            find_package(ZenRender ${ZRL_ZEN_RELEASE} CONFIG REQUIRED COMPONENTS Renderer RenderCore)
-        else()
-            find_package(ZenRender ${ZRL_ZEN_RELEASE} CONFIG REQUIRED COMPONENTS Renderer)
+        set(zrl_zenrender_components Renderer)
+        if(ZRL_BUILD_CLI OR ZRL_BUILD_TESTS)
+            list(APPEND zrl_zenrender_components Features)
         endif()
+        if(ZRL_BUILD_STOCK_PROFILE)
+            list(APPEND zrl_zenrender_components RenderCore)
+        endif()
+        find_package(ZenRender ${ZRL_ZEN_RELEASE} CONFIG REQUIRED COMPONENTS ${zrl_zenrender_components})
     endif()
+endif()
+
+if((ZRL_BUILD_CLI OR ZRL_BUILD_TESTS) AND NOT TARGET ZenRender::Features)
+    message(FATAL_ERROR "ZRL_BUILD_CLI/ZRL_BUILD_TESTS require target ZenRender::Features")
 endif()
 
 if(ZRL_BUILD_STOCK_PROFILE AND NOT TARGET ZenRender::RenderCore)
@@ -73,6 +84,8 @@ add_library(ZenRenderLangCompiler STATIC
     Source/Parser.cpp
     Source/ModuleLoader.cpp
     Source/SyntaxChecker.cpp
+    Source/PipelineLowerer.cpp
+    Source/PipelineExport.cpp
     Source/Compiler.cpp)
 add_library(ZenRenderLang::Compiler ALIAS ZenRenderLangCompiler)
 set_target_properties(ZenRenderLangCompiler PROPERTIES
@@ -93,7 +106,7 @@ else()
     target_compile_options(ZenRenderLangCompiler PRIVATE -Wall -Wextra)
 endif()
 
-if(ZRL_BUILD_CLI)
+if(ZRL_BUILD_CLI OR ZRL_BUILD_TESTS)
     add_subdirectory(Tools)
 endif()
 

@@ -14,10 +14,11 @@
 | --- | --- |
 | `Include/ZenRenderLang/` | Public C++20 headers for `ZenRenderLang::Compiler` (`zen::zrl`) |
 | `Source/` | Handwritten compiler implementation (links only `ZenRender::Renderer`) |
+| `Tools/Profiles/` | Shared host profiles (`minimal`/`two-views`, optional `stock`) for CLI and tests |
 | `Tools/zrlc/` | Command-line driver `zrlc` (`check`, `build`, `inspect`) |
 | `Examples/Spec/` | Four worked `.zrl` design examples from the specification |
 | `Examples/MinimalConsumer/` | CPU-only consumer proving public header linkage without Editor or RenderCore |
-| `Tests/` | Unit tests (`unit`) and future GPU tests (`gpu`) via CTest |
+| `Tests/` | Unit tests (`unit`) and GPU tests (`gpu`) via CTest |
 | `CMake/` | CMake package configuration templates |
 | `Docs/` | Authoritative plan and language specification |
 
@@ -25,7 +26,7 @@
 
 `ZenRenderLang` requires C++20, CMake 3.24+ and matching `ZenRender` / `ZenRHI` / `ZenFoundation` (`0.2.x`).
 
-- **Installed packages:** Omit source override paths and supply `CMAKE_PREFIX_PATH` so `find_package(ZenRender 0.2 CONFIG REQUIRED COMPONENTS Renderer)` resolves installed targets.
+- **Installed packages:** Omit source override paths and supply `CMAKE_PREFIX_PATH` so `find_package(ZenRender 0.2 CONFIG REQUIRED COMPONENTS Renderer)` resolves installed targets for the compiler library alone (add `Features` when building CLI/tests, and `RenderCore` when `ZRL_BUILD_STOCK_PROFILE=ON`).
 - **Parent build:** Reuse existing `ZenRender::Renderer`, `ZenRHI::Core` and `ZenFoundation::Foundation` targets automatically.
 - **Local sibling development:** Set `ZEN_RENDER_SOURCE_DIR`, `ZEN_RHI_SOURCE_DIR`, `ZEN_FOUNDATION_SOURCE_DIR`, and optionally `ZEN_EXTERNAL_DIR` (read-only local third-party sources such as `../ZenEngine/External`) so no network fetches occur and sibling repositories stay strictly read-only.
 
@@ -48,6 +49,7 @@ Validation build (adds optional `ZenRender::RenderCore` stock profile checks whi
 cmake --preset zrl-validation
 cmake --build --preset zrl-validation
 ctest --preset zrl-validation -L unit --output-on-failure --no-tests=error
+ctest --preset zrl-validation -L gpu --output-on-failure --no-tests=error
 ```
 
 ## Contributing

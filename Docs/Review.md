@@ -81,3 +81,9 @@ Clean MSVC Release builds (Visual Studio build/review0, Ninja build/cpu and buil
 Baseline 69420c4. Reviewed tree 0f710063c0dc16dfdc1f676892a22b3d16fc8efc.
 
 Reviewed lexer, recursive descent, AST ownership, loader, name resolution and CLI diagnostics. An independent CRLF/BOM import with a multibyte comment failed at 3:22 and 4:17 twice, then passed when repaired. MSVC AddressSanitizer Release 9/9 tests plus 128 invalid byte streams, malformed UTF-8, size, cycle, traversal and truncation checks passed. Full Release 10/10. Evidence .review/m1.jsonl, m1pre-test.log, m1final-test.log, frontend.py and m1-asan-probes.log. Run python .review/frontend.py build/asan/Tools/Release/zrlc.exe --syntax-only. No output requested in this mode. Atomic replacement testing follows with M2. Use -I for access to sibling modules outside a nested declaring directory.
+
+## M2 · Accepted
+
+Baseline 0ad8575. Reviewed tree 351b8325243dd80520f626977e4212dcf4378f64.
+
+Minimal 11/11, full 12/12 Release unit, GPU 4/4 Vulkan RTX 5080 621.47, inline/threaded x async disabled/available. View 1 Seed/First/Second (3), view 2 Seed/First (2). All 1024 RGBA8 pixels matched red and green then magenta and cyan after failed edit and configuration. Bypassed destination stayed blue. Second.source at 28:9. Reopened binary in a fresh CLI process, and checked a renamed instance changed it. Locked file and failed validation preserved previous bytes. Review corrections replaced a duplicate copy implementation with ZenRender::Features and measured the executor's live threading mode. Validation layer active, two instance extension availability warnings, no VUID messages. Evidence .review/m2-{cpu,full,cli,gpu}.log and m2fix.jsonl. Run python .review/m2.py build/full/Tools/Release/zrlc.exe.

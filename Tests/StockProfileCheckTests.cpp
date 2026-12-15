@@ -16,7 +16,8 @@ int main()
         sample.path                          = "stock_probe.zrl";
         sample.text                          = "pipeline StockProbe {}";
         const zen::zrl::CompileResult result = compiler.Compile(sample, stock.registry);
-        ok = result.status == zen::zrl::CompileStatus::eNotImplemented && result.candidate.steps.empty();
+        ok                                   = result.status == zen::zrl::CompileStatus::eFailed && !result.diagnostics.empty()
+                                            && result.diagnostics[0].id == "ZRL6001" && result.candidate.steps.empty();
     }
 
     if (!ok)

@@ -37,7 +37,7 @@
                 "ZENRENDER_BUILD_RENDERER": "ON",
                 "ZENRENDER_BUILD_RENDERCORE": "OFF",
                 "ZENRENDER_BUILD_RUNTIME": "OFF",
-                "ZENRENDER_BUILD_FEATURES": "OFF",
+                "ZENRENDER_BUILD_FEATURES": "ON",
                 "ZENRENDER_BUILD_SCENE": "OFF"
             }
         },

@@ -741,21 +741,25 @@ bool TestDiskWindowsUtf8AndRecoveryGate()
         unsigned long cliExit = 255u;
         std::string   cliOut;
         ok = ok
-          && Expect(RunCliProcess("check \"" + winPath + "\"", cliExit, cliOut), "Launched zrlc check on malformed UTF-8 file")
+          && Expect(RunCliProcess("check --syntax-only \"" + winPath + "\"", cliExit, cliOut),
+                    "Launched zrlc check --syntax-only on malformed UTF-8 file")
           && Expect(cliExit == 1u, "zrlc check returns exit code 1 on malformed imported file")
           && Expect(cliOut.find(":4:13:") != std::string::npos && cliOut.find("ZRL1006") != std::string::npos,
                     "zrlc check stderr includes exact :4:13: location and ZRL1006");
 
         ok = ok && Expect(WriteTextFile(libPath, fixedLibSrc), "Restored valid imported UTF-8 file for CLI recovery");
-        ok = ok && Expect(RunCliProcess("check \"" + winPath + "\"", cliExit, cliOut), "Launched zrlc check after recovery")
+        ok = ok
+          && Expect(RunCliProcess("check --syntax-only \"" + winPath + "\"", cliExit, cliOut),
+                    "Launched zrlc check --syntax-only after recovery")
           && Expect(cliExit == 0u, "zrlc check returns exit code 0 after fixing imported file")
           && Expect(cliOut.find("syntax-only check passed") != std::string::npos,
                     "zrlc check explicitly identifies syntax-only validation on stdout");
 
         ok = ok && Expect(RunCliProcess("check", cliExit, cliOut) && cliExit == 2u, "zrlc check with no file exits with code 2")
-          && Expect(RunCliProcess("build dummy.zrl", cliExit, cliOut) && cliExit == 3u, "zrlc build exits with code 3 in M1")
-          && Expect(RunCliProcess("inspect dummy.zrl", cliExit, cliOut) && cliExit == 3u,
-                    "zrlc inspect exits with code 3 in M1");
+          && Expect(RunCliProcess("build dummy.zrl", cliExit, cliOut) && cliExit == 2u,
+                    "zrlc build without -o exits with code 2")
+          && Expect(RunCliProcess("inspect dummy_missing.zrl", cliExit, cliOut) && cliExit == 1u,
+                    "zrlc inspect on missing file exits with code 1");
 #endif
     }
 

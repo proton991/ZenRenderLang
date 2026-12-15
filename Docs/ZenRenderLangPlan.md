@@ -150,9 +150,9 @@ Execute in order. Each milestone is a reviewable change. Commit or otherwise ide
 
 ### M2 · Run the first renderer from text
 
-- [ ] Lower typed host inputs, named native features, settings, gates, bypasses and root results. Map errors back to source. Add compilation against a host-supplied registry and implement composition export and inspection.
-- [ ] Recreate [TwoViews](../../ZenEngine/ZenRender/Example/TwoViews.cpp). Register its custom raw texture pointer and tint host types under stable IDs when serializing. Distinguish these from the built-in `image` type.
-- [ ] Run two views with distinct colors. Enable the second copy in one and bypass it in the other. Read the selected destinations. Give the second copy a boolean source in a failed edit and render again.
+- [x] Lower typed host inputs, named native features, settings, gates, bypasses and root results. Map errors back to source. Add compilation against a host-supplied registry and implement composition export and inspection.
+- [x] Recreate [TwoViews](../../ZenEngine/ZenRender/Example/TwoViews.cpp). Register its custom raw texture pointer and tint host types under stable IDs when serializing. Distinguish these from the built-in `image` type.
+- [x] Run two views with distinct colors. Enable the second copy in one and bypass it in the other. Read the selected destinations. Give the second copy a boolean source in a failed edit and render again.
 
 **Review gate** — With the existing test setup the enabled path has three passes and the bypass path two. Verify both view IDs, final producers, pixel values, a diagnostic at `Second.source` and recovery of the previous configuration. Reopen the exported binary in a fresh process with the same registry.
 
