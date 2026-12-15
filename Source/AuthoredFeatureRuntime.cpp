@@ -31,6 +31,14 @@ struct RuntimeBuildState
     HeapVector<rc::RDGResource>                   allocLogicalHandles;
     HeapVector<bool>                              allocWritten;
     HeapVector<bool>                              versionDefined;
+    struct PendingFallbackClear
+    {
+        NameID         passName;
+        rc::RDGTexture texture;
+    };
+
+    HeapVector<bool>                 historyValid;
+    HeapVector<PendingFallbackClear> pendingFallbackClears;
 
     RuntimeBuildState(const AuthoredFeatureDesc& d, rc::RenderBuild& b, rc::RDGResourceManager& m, const DeviceLimits& l) :
         desc(d),
@@ -53,7 +61,8 @@ struct RuntimeBuildState
         allocPhysicalIds(d.resources.size(), 0u),
         allocLogicalHandles(d.resources.size()),
         allocWritten(d.resources.size(), false),
-        versionDefined(d.versions.size(), false)
+        versionDefined(d.versions.size(), false),
+        historyValid(d.histories.size(), false)
     {
         for (const CompiledVersion& ver : d.versions)
         {
@@ -192,10 +201,15 @@ bool ValidateResourceAliasing(const RuntimeBuildState& state, std::string& outEr
                                       && state.allocLogicalHandles[a] == state.allocLogicalHandles[b]);
             if (samePhysical || sameLogical)
             {
-                if (resA.origin == ResourceOrigin::eHostImport && resB.origin == ResourceOrigin::eHostImport)
+                const bool bothImported =
+                    (resA.origin == ResourceOrigin::eHostImport || resA.origin == ResourceOrigin::eHistoryPrev
+                     || resA.origin == ResourceOrigin::eHistoryNext)
+                    && (resB.origin == ResourceOrigin::eHostImport || resB.origin == ResourceOrigin::eHistoryPrev
+                        || resB.origin == ResourceOrigin::eHistoryNext);
+                if (bothImported)
                 {
                     outError = "Incompatible physical " + std::string(resA.isTexture ? "texture" : "buffer")
-                             + " alias across multiple imports in feature '" + state.desc.featureName + "'";
+                             + " alias across multiple imports/history resources in feature '" + state.desc.featureName + "'";
                     ok       = false;
                 }
                 else if (state.allocWritten[a] || state.allocWritten[b])
@@ -1774,13 +1788,702 @@ void RecordTransferPass(RuntimeBuildState& state, const CompiledPass& pass, cons
     }
 }
 
+struct HistorySlot
+{
+    uint64_t                          slotId{0u};
+    RHIResourcePtr<RHITexture>        texture;
+    uint32_t                          width{0u};
+    uint32_t                          height{0u};
+    DataFormat                        format{DataFormat::eUndefined};
+    RHIFlags<RHITextureUsageFlagBits> usageFlags;
+    rc::ResourceRetirement            retirement;
+
+    bool Matches(uint32_t w, uint32_t h, DataFormat fmt, RHIFlags<RHITextureUsageFlagBits> usage) const
+    {
+        return static_cast<bool>(texture) && width == w && height == h && format == fmt
+            && int64_t(usageFlags) == int64_t(usage);
+    }
+};
+
+struct PendingHistoryFrame
+{
+    uint64_t frame{0u};
+    uint64_t prevSlotId{0u};
+    uint64_t nextSlotId{0u};
+    uint64_t prevTextureId{0u};
+    uint64_t nextTextureId{0u};
+    bool     historyValid{false};
+    bool     reusedNextSlot{false};
+    bool     retirementCaptured{false};
+};
+
+struct HistoryResourceTracker
+{
+    NameID                          resourceName;
+    uint64_t                        nextSlotIdCounter{1u};
+    uint64_t                        acceptedSlotId{0u};
+    HeapVector<HistorySlot>         pool;
+    HeapVector<PendingHistoryFrame> pending;
+
+    HistorySlot* FindSlot(uint64_t slotId)
+    {
+        HistorySlot* found = nullptr;
+        if (slotId != 0u)
+        {
+            for (HistorySlot& slot : pool)
+            {
+                if (slot.slotId == slotId)
+                {
+                    found = &slot;
+                    break;
+                }
+            }
+        }
+        return found;
+    }
+
+    const HistorySlot* FindSlot(uint64_t slotId) const
+    {
+        const HistorySlot* found = nullptr;
+        if (slotId != 0u)
+        {
+            for (const HistorySlot& slot : pool)
+            {
+                if (slot.slotId == slotId)
+                {
+                    found = &slot;
+                    break;
+                }
+            }
+        }
+        return found;
+    }
+
+    bool IsSlotInPending(uint64_t slotId) const
+    {
+        bool inPending = false;
+        for (size_t i = 0u; !inPending && i < pending.size(); ++i)
+        {
+            if (pending[i].prevSlotId == slotId || pending[i].nextSlotId == slotId)
+            {
+                inPending = true;
+            }
+        }
+        return inPending;
+    }
+
+    bool IsSlotProtected(uint64_t slotId) const
+    {
+        return (slotId != 0u && slotId == acceptedSlotId) || IsSlotInPending(slotId);
+    }
+};
+
+struct FeatureHistoryState
+{
+    std::shared_ptr<const AuthoredFeatureDesc> desc;
+    uint64_t                                   viewId{0u};
+    NameID                                     instancePath;
+    bool                                       boundToView{false};
+    bool                                       featureDestroyed{false};
+    HeapVector<HistoryResourceTracker>         trackers;
+
+    explicit FeatureHistoryState(std::shared_ptr<const AuthoredFeatureDesc> d) : desc(std::move(d))
+    {
+        if (desc != nullptr)
+        {
+            trackers.resize(desc->histories.size());
+            for (size_t i = 0u; i < desc->histories.size(); ++i)
+            {
+                trackers[i].resourceName = desc->histories[i].name;
+            }
+        }
+    }
+};
+
+bool IsHistorySlotRetired(HistorySlot& slot, const HistoryStoragePolicy& policy)
+{
+    bool retired = false;
+    if (policy.isRetired)
+    {
+        slot.retirement.Resolve();
+        retired = policy.isRetired(slot.retirement);
+    }
+    return retired;
+}
+
+bool HasLiveHistoryTextureId(const FeatureHistoryState& state, uint64_t stableId)
+{
+    bool found = false;
+    if (stableId != 0u)
+    {
+        for (size_t tIdx = 0u; !found && tIdx < state.trackers.size(); ++tIdx)
+        {
+            for (const HistorySlot& slot : state.trackers[tIdx].pool)
+            {
+                if (slot.texture && slot.texture->GetStableId() == stableId)
+                {
+                    found = true;
+                    break;
+                }
+            }
+        }
+    }
+    return found;
+}
+
+void ReclaimUnusedHistorySlots(HistoryResourceTracker&           tracker,
+                               const HistoryStoragePolicy&       policy,
+                               bool                              overrideKeepShape = false,
+                               uint32_t                          overrideW         = 0u,
+                               uint32_t                          overrideH         = 0u,
+                               DataFormat                        overrideFmt       = DataFormat::eUndefined,
+                               RHIFlags<RHITextureUsageFlagBits> overrideUsage     = {})
+{
+    // Snapshot kept shape by value before any pool erasure to prevent dangling pointers.
+    bool                              hasKeep   = overrideKeepShape;
+    uint32_t                          keepW     = overrideW;
+    uint32_t                          keepH     = overrideH;
+    DataFormat                        keepFmt   = overrideFmt;
+    RHIFlags<RHITextureUsageFlagBits> keepUsage = overrideUsage;
+    if (!hasKeep)
+    {
+        const HistorySlot* accepted = tracker.FindSlot(tracker.acceptedSlotId);
+        if (accepted != nullptr)
+        {
+            hasKeep   = true;
+            keepW     = accepted->width;
+            keepH     = accepted->height;
+            keepFmt   = accepted->format;
+            keepUsage = accepted->usageFlags;
+        }
+    }
+
+    size_t keptSpareCount = 0u;
+    size_t idx            = 0u;
+    while (idx < tracker.pool.size())
+    {
+        HistorySlot& slot = tracker.pool[idx];
+        if (tracker.IsSlotProtected(slot.slotId) || !IsHistorySlotRetired(slot, policy))
+        {
+            ++idx;
+            continue;
+        }
+
+        const bool matchesKeep = hasKeep && slot.Matches(keepW, keepH, keepFmt, keepUsage);
+        if (matchesKeep && keptSpareCount < 2u)
+        {
+            ++keptSpareCount;
+            ++idx;
+        }
+        else
+        {
+            if (slot.texture && policy.retireTexture)
+            {
+                policy.retireTexture(std::move(slot.texture), slot.retirement);
+            }
+            else
+            {
+                slot.texture.Reset();
+            }
+            tracker.pool.erase(tracker.pool.begin() + static_cast<std::ptrdiff_t>(idx));
+        }
+    }
+}
+
+void RetireDestroyedFeatureSlots(FeatureHistoryState& state)
+{
+    if (state.desc != nullptr)
+    {
+        const HistoryStoragePolicy& policy = state.desc->historyPolicy;
+        for (HistoryResourceTracker& tracker : state.trackers)
+        {
+            tracker.acceptedSlotId = 0u;
+            size_t idx             = 0u;
+            while (idx < tracker.pool.size())
+            {
+                HistorySlot& slot = tracker.pool[idx];
+                if (tracker.IsSlotInPending(slot.slotId))
+                {
+                    ++idx;
+                    continue;
+                }
+                slot.retirement.Resolve();
+                if (slot.texture)
+                {
+                    if (policy.retireTexture)
+                    {
+                        policy.retireTexture(std::move(slot.texture), slot.retirement);
+                    }
+                    else
+                    {
+                        slot.texture.Reset();
+                    }
+                }
+                tracker.pool.erase(tracker.pool.begin() + static_cast<std::ptrdiff_t>(idx));
+            }
+        }
+    }
+}
+
+void ApplyHistorySubmissionEvent(FeatureHistoryState&          state,
+                                 uint64_t                      frame,
+                                 rc::RenderEvent               event,
+                                 const rc::ResourceRetirement* explicitRetirement)
+{
+    if (state.desc != nullptr)
+    {
+        const HistoryStoragePolicy& policy = state.desc->historyPolicy;
+        for (HistoryResourceTracker& tracker : state.trackers)
+        {
+            size_t foundIdx = kInvalidAstIndex;
+            for (size_t i = 0u; i < tracker.pending.size(); ++i)
+            {
+                if (tracker.pending[i].frame == frame)
+                {
+                    foundIdx = i;
+                    break;
+                }
+            }
+            if (foundIdx == kInvalidAstIndex)
+            {
+                continue;
+            }
+
+            PendingHistoryFrame info     = tracker.pending[foundIdx];
+            HistorySlot*        prevSlot = tracker.FindSlot(info.prevSlotId);
+            HistorySlot*        nextSlot = tracker.FindSlot(info.nextSlotId);
+
+            if (event == rc::RenderEvent::eDiscarded)
+            {
+                tracker.pending.erase(tracker.pending.begin() + static_cast<std::ptrdiff_t>(foundIdx));
+                if (!state.featureDestroyed)
+                {
+                    ReclaimUnusedHistorySlots(tracker, policy);
+                }
+            }
+            else if (event == rc::RenderEvent::eQueued)
+            {
+                const rc::ResourceRetirement ret =
+                    (explicitRetirement != nullptr)
+                        ? *explicitRetirement
+                        : (policy.captureRetirement ? policy.captureRetirement() : rc::ResourceRetirement{});
+                if (nextSlot != nullptr)
+                {
+                    nextSlot->retirement.Extend(ret);
+                }
+                if (prevSlot != nullptr)
+                {
+                    prevSlot->retirement.Extend(ret);
+                }
+                tracker.pending[foundIdx].retirementCaptured = true;
+            }
+            else if (event == rc::RenderEvent::eAccepted)
+            {
+                if (!info.retirementCaptured)
+                {
+                    const rc::ResourceRetirement ret =
+                        (explicitRetirement != nullptr)
+                            ? *explicitRetirement
+                            : (policy.captureRetirement ? policy.captureRetirement() : rc::ResourceRetirement{});
+                    if (nextSlot != nullptr)
+                    {
+                        nextSlot->retirement.Extend(ret);
+                    }
+                    if (prevSlot != nullptr)
+                    {
+                        prevSlot->retirement.Extend(ret);
+                    }
+                }
+                else
+                {
+                    if (nextSlot != nullptr)
+                    {
+                        nextSlot->retirement.Resolve();
+                    }
+                    if (prevSlot != nullptr)
+                    {
+                        prevSlot->retirement.Resolve();
+                    }
+                }
+                if (!state.featureDestroyed)
+                {
+                    tracker.acceptedSlotId = info.nextSlotId;
+                }
+                tracker.pending.erase(tracker.pending.begin() + static_cast<std::ptrdiff_t>(foundIdx));
+                if (!state.featureDestroyed)
+                {
+                    ReclaimUnusedHistorySlots(tracker, policy);
+                }
+            }
+            else if (event == rc::RenderEvent::eRejected)
+            {
+                if (info.retirementCaptured)
+                {
+                    if (nextSlot != nullptr)
+                    {
+                        nextSlot->retirement.Resolve();
+                    }
+                    if (prevSlot != nullptr)
+                    {
+                        prevSlot->retirement.Resolve();
+                    }
+                }
+                tracker.pending.erase(tracker.pending.begin() + static_cast<std::ptrdiff_t>(foundIdx));
+                if (!state.featureDestroyed)
+                {
+                    ReclaimUnusedHistorySlots(tracker, policy);
+                }
+            }
+
+            if (policy.onHistoryEvent)
+            {
+                HistoryEventInfo evInfo;
+                evInfo.viewId         = state.viewId;
+                evInfo.instancePath   = state.instancePath;
+                evInfo.resourceName   = tracker.resourceName;
+                evInfo.frame          = frame;
+                evInfo.event          = event;
+                evInfo.prevTextureId  = info.prevTextureId;
+                evInfo.nextTextureId  = info.nextTextureId;
+                evInfo.historyValid   = info.historyValid;
+                evInfo.reusedNextSlot = info.reusedNextSlot;
+                policy.onHistoryEvent(evInfo);
+            }
+        }
+
+        if (state.featureDestroyed)
+        {
+            RetireDestroyedFeatureSlots(state);
+        }
+    }
+}
+
+bool MaterializeHistoryResources(RuntimeBuildState&               state,
+                                 const EvalContext&               evalCtx,
+                                 FeatureHistoryState*             historyState,
+                                 HeapVector<PendingHistoryFrame>& outStagedFrames,
+                                 std::string&                     outError)
+{
+    bool ok = true;
+    outStagedFrames.clear();
+
+    if (!state.desc.histories.empty())
+    {
+        const HistoryStoragePolicy& policy = state.desc.historyPolicy;
+        if (historyState == nullptr || historyState->featureDestroyed)
+        {
+            outError = "Internal history state unavailable for feature '" + state.desc.featureName + "'";
+            ok       = false;
+        }
+        else if (!policy.allocateTexture || !policy.captureRetirement || !policy.isRetired || !policy.retireTexture)
+        {
+            outError = "Incomplete HistoryStoragePolicy for feature '" + state.desc.featureName
+                     + "': allocateTexture, captureRetirement, isRetired, and retireTexture are all required";
+            ok       = false;
+        }
+        else if (state.desc.historyMode == HistoryExecutionMode::eHostManaged && !policy.registerHostManagedUpdate)
+        {
+            outError = "Host-managed history mode requires HistoryStoragePolicy::registerHostManagedUpdate";
+            ok       = false;
+        }
+        else if (historyState->boundToView
+                 && (historyState->viewId != state.build.View() || historyState->instancePath != state.build.Instance()))
+        {
+            outError = "History state isolation violation: instance reused across distinct (view, instancePath)";
+            ok       = false;
+        }
+        else
+        {
+            if (!historyState->boundToView)
+            {
+                historyState->viewId       = state.build.View();
+                historyState->instancePath = state.build.Instance();
+                historyState->boundToView  = true;
+            }
+            outStagedFrames.resize(state.desc.histories.size());
+        }
+
+        for (size_t hIdx = 0u; ok && hIdx < state.desc.histories.size(); ++hIdx)
+        {
+            const CompiledHistoryResource& hist    = state.desc.histories[hIdx];
+            const CompiledResource&        nextRes = state.desc.resources[hist.nextAllocIndex];
+            HistoryResourceTracker&        tracker = historyState->trackers[hIdx];
+
+            uint32_t w                             = 0u;
+            uint32_t h                             = 0u;
+            if (!EvalUInt32Runtime(evalCtx, nextRes.extentXExpr, w, outError)
+                || !EvalUInt32Runtime(evalCtx, nextRes.extentYExpr, h, outError))
+            {
+                ok = false;
+            }
+            else if (w == 0u || h == 0u || w > state.limits.maxTextureDimension2D || h > state.limits.maxTextureDimension2D)
+            {
+                outError = "History texture '" + std::string(hist.name.CStr()) + "' extent (" + std::to_string(w) + ", "
+                         + std::to_string(h) + ") is invalid or exceeds device limits";
+                ok       = false;
+            }
+            else
+            {
+                const DataFormat resolvedFmt =
+                    nextRes.formatFromResource ? state.texFormats[nextRes.formatSourceAlloc] : nextRes.format;
+                if (!IsSupportedV1ColorFormat(resolvedFmt))
+                {
+                    outError =
+                        "History texture '" + std::string(hist.name.CStr()) + "' resolved to unsupported v1 color format";
+                    ok = false;
+                }
+                else
+                {
+                    bool cutInvalid = false;
+                    if (hist.invalidInputSlot != kInvalidAstIndex)
+                    {
+                        const CompiledInputSlot& inSlot = state.desc.inputs[hist.invalidInputSlot];
+                        const bool*              cutPtr = state.build.Input<bool>(inSlot.name);
+                        if (cutPtr == nullptr)
+                        {
+                            outError =
+                                "Missing bool input '" + std::string(inSlot.name.CStr()) + "' for history invalidation flag";
+                            ok = false;
+                        }
+                        else
+                        {
+                            cutInvalid = *cutPtr;
+                        }
+                    }
+
+                    if (ok)
+                    {
+                        const uint64_t latestSlotId =
+                            tracker.pending.empty() ? tracker.acceptedSlotId : tracker.pending.back().nextSlotId;
+                        HistorySlot* prevSlot = cutInvalid ? nullptr : tracker.FindSlot(latestSlotId);
+                        const bool   isValid  = (prevSlot != nullptr) && prevSlot->Matches(w, h, resolvedFmt, nextRes.texUsage);
+                        if (!isValid)
+                        {
+                            prevSlot = nullptr;
+                        }
+                        state.historyValid[hIdx]     = isValid;
+
+                        const uint64_t prevSlotId    = (prevSlot != nullptr) ? prevSlot->slotId : 0u;
+                        const uint64_t prevTextureId = (prevSlot != nullptr) ? prevSlot->texture->GetStableId() : 0u;
+
+                        // Reclaim unused retired slots from mismatched extents before acquiring 'next'.
+                        ReclaimUnusedHistorySlots(tracker, policy, true, w, h, resolvedFmt, nextRes.texUsage);
+                        prevSlot = tracker.FindSlot(prevSlotId);
+
+                        // Select a safe retired slot for 'next', never aliasing prev, accepted, or any in-flight slot.
+                        HistorySlot* nextSlot   = nullptr;
+                        bool         reusedNext = false;
+                        for (HistorySlot& candidate : tracker.pool)
+                        {
+                            if (candidate.slotId == prevSlotId || tracker.IsSlotProtected(candidate.slotId))
+                            {
+                                continue;
+                            }
+                            if (candidate.Matches(w, h, resolvedFmt, nextRes.texUsage)
+                                && IsHistorySlotRetired(candidate, policy))
+                            {
+                                nextSlot   = &candidate;
+                                reusedNext = true;
+                                break;
+                            }
+                        }
+
+                        if (nextSlot == nullptr)
+                        {
+                            HistoryTextureRequest req;
+                            req.viewId                           = historyState->viewId;
+                            req.instancePath                     = historyState->instancePath;
+                            req.resourceName                     = hist.name;
+                            req.width                            = w;
+                            req.height                           = h;
+                            req.format                           = resolvedFmt;
+                            req.usageFlags                       = nextRes.texUsage;
+
+                            RHIResourcePtr<RHITexture> allocated = policy.allocateTexture(req);
+                            if (!allocated)
+                            {
+                                outError =
+                                    "Host history allocator returned null texture for '" + std::string(hist.name.CStr()) + "'";
+                                ok = false;
+                            }
+                            else
+                            {
+                                const RHITextureCreateInfo& info = allocated->GetBaseInfo();
+                                if (!ValidateV1SingleColor2DTexture(hist.name.CStr(), info.type == RHITextureType::e2D,
+                                                                    info.width, info.height, info.depth, info.mipmaps,
+                                                                    info.arrayLayers, info.samples, info.format, outError))
+                                {
+                                    ok = false;
+                                }
+                                else if (info.width != w || info.height != h || info.format != resolvedFmt)
+                                {
+                                    outError = "Host history allocator returned texture with mismatched extent or format for '"
+                                             + std::string(hist.name.CStr()) + "'";
+                                    ok       = false;
+                                }
+                                else if (allocated->GetStableId() == 0u
+                                         || HasLiveHistoryTextureId(*historyState, allocated->GetStableId()))
+                                {
+                                    outError = "Host history allocator returned a live or aliased history texture for '"
+                                             + std::string(hist.name.CStr()) + "'";
+                                    ok       = false;
+                                }
+                                else
+                                {
+                                    HistorySlot newSlot;
+                                    newSlot.slotId     = tracker.nextSlotIdCounter++;
+                                    newSlot.texture    = std::move(allocated);
+                                    newSlot.width      = w;
+                                    newSlot.height     = h;
+                                    newSlot.format     = resolvedFmt;
+                                    newSlot.usageFlags = nextRes.texUsage;
+                                    tracker.pool.push_back(std::move(newSlot));
+                                    nextSlot = &tracker.pool.back();
+                                    // Re-fetch prevSlot after possible pool reallocation.
+                                    prevSlot = tracker.FindSlot(prevSlotId);
+                                }
+                            }
+                        }
+
+                        if (ok && nextSlot != nullptr)
+                        {
+                            // Populate prev allocation metadata and handle.
+                            const size_t prevAlloc                          = hist.prevAllocIndex;
+                            state.texWidths[prevAlloc]                      = w;
+                            state.texHeights[prevAlloc]                     = h;
+                            state.texDepths[prevAlloc]                      = 1u;
+                            state.texMipmaps[prevAlloc]                     = 1u;
+                            state.texArrayLayers[prevAlloc]                 = 1u;
+                            state.texIs2D[prevAlloc]                        = true;
+                            state.texFormats[prevAlloc]                     = resolvedFmt;
+                            state.texSamples[prevAlloc]                     = SampleCount::e1;
+                            state.texUsages[prevAlloc]                      = nextRes.texUsage;
+                            state.versionDefined[hist.prevBaseVersionIndex] = true;
+
+                            if (isValid && prevSlot != nullptr)
+                            {
+                                const rc::RDGTexture importedPrev =
+                                    state.resMgr.ImportTexture(prevSlot->texture.Get(), rc::RDGImportContents::ePreserve);
+                                if (!importedPrev)
+                                {
+                                    outError =
+                                        "Failed to import previous history texture '" + std::string(hist.name.CStr()) + "'";
+                                    ok = false;
+                                }
+                                else
+                                {
+                                    state.versionTextures[hist.prevBaseVersionIndex] = importedPrev;
+                                    state.allocPhysicalIds[prevAlloc]                = prevSlot->texture->GetStableId();
+                                    state.allocLogicalHandles[prevAlloc]             = rc::RDGResource(importedPrev);
+                                }
+                            }
+                            else if (hist.readsPrev)
+                            {
+                                // Invalid-history path: bind a distinct cleared transient texture so RDG sees defined
+                                // non-aliasing input while the shader executes its explicit invalid-history branch.
+                                rc::RDGTextureDesc fbDesc{};
+                                fbDesc.name                  = NameID(std::string(hist.name.CStr()) + ".invalid_prev");
+                                fbDesc.texFormat.format      = resolvedFmt;
+                                fbDesc.texFormat.dimension   = rc::TextureDimension::e2D;
+                                fbDesc.texFormat.sampleCount = SampleCount::e1;
+                                fbDesc.texFormat.width       = w;
+                                fbDesc.texFormat.height      = h;
+                                fbDesc.texFormat.depth       = 1u;
+                                fbDesc.texFormat.arrayLayers = 1u;
+                                fbDesc.texFormat.mipmaps     = 1u;
+                                fbDesc.usageFlags            = nextRes.texUsage;
+                                fbDesc.usageFlags.SetFlag(RHITextureUsageFlagBits::eTransferDst);
+
+                                const rc::RDGTexture fbBase    = state.resMgr.CreateTexture(fbDesc);
+                                const rc::RDGTexture fbCleared = fbBase ? state.resMgr.CreateVersion(fbBase) : rc::RDGTexture{};
+                                if (!fbCleared)
+                                {
+                                    outError = "Failed to create invalid-history fallback texture for '"
+                                             + std::string(hist.name.CStr()) + "'";
+                                    ok       = false;
+                                }
+                                else
+                                {
+                                    state.versionTextures[hist.prevBaseVersionIndex] = fbCleared;
+                                    state.allocPhysicalIds[prevAlloc]                = 0u;
+                                    state.allocLogicalHandles[prevAlloc]             = rc::RDGResource(fbCleared);
+                                    state.pendingFallbackClears.push_back(
+                                        {NameID("InitHistoryPrev_" + std::string(hist.name.CStr())), fbCleared});
+                                }
+                            }
+
+                            if (ok)
+                            {
+                                const size_t         nextAlloc = hist.nextAllocIndex;
+                                const rc::RDGTexture importedNext =
+                                    state.resMgr.ImportTexture(nextSlot->texture.Get(), rc::RDGImportContents::eUndefined);
+                                if (!importedNext)
+                                {
+                                    outError = "Failed to import next history texture '" + std::string(hist.name.CStr()) + "'";
+                                    ok       = false;
+                                }
+                                else
+                                {
+                                    state.versionTextures[hist.nextBaseVersionIndex] = importedNext;
+                                    state.texWidths[nextAlloc]                       = w;
+                                    state.texHeights[nextAlloc]                      = h;
+                                    state.texDepths[nextAlloc]                       = 1u;
+                                    state.texMipmaps[nextAlloc]                      = 1u;
+                                    state.texArrayLayers[nextAlloc]                  = 1u;
+                                    state.texIs2D[nextAlloc]                         = true;
+                                    state.texFormats[nextAlloc]                      = resolvedFmt;
+                                    state.texSamples[nextAlloc]                      = SampleCount::e1;
+                                    state.texUsages[nextAlloc]                       = nextRes.texUsage;
+                                    state.allocPhysicalIds[nextAlloc]                = nextSlot->texture->GetStableId();
+                                    state.allocLogicalHandles[nextAlloc]             = rc::RDGResource(importedNext);
+                                    state.versionDefined[hist.nextBaseVersionIndex]  = false;
+
+                                    PendingHistoryFrame staged;
+                                    staged.frame          = state.build.Frame();
+                                    staged.prevSlotId     = prevSlotId;
+                                    staged.nextSlotId     = nextSlot->slotId;
+                                    staged.prevTextureId  = prevTextureId;
+                                    staged.nextTextureId  = nextSlot->texture->GetStableId();
+                                    staged.historyValid   = isValid;
+                                    staged.reusedNextSlot = reusedNext;
+                                    outStagedFrames[hIdx] = staged;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (ok)
+        {
+            ok = ValidateResourceAliasing(state, outError);
+        }
+    }
+    return ok;
+}
+
 class AuthoredRenderFeature final : public rc::RenderFeature
 {
 public:
     AuthoredRenderFeature(std::shared_ptr<const AuthoredFeatureDesc>              desc,
                           HeapVector<std::variant<bool, uint32_t, float, NameID>> settings) :
         m_desc(std::move(desc)), m_settings(std::move(settings))
-    {}
+    {
+        if (m_desc != nullptr && !m_desc->histories.empty())
+        {
+            m_historyState = std::make_shared<FeatureHistoryState>(m_desc);
+        }
+    }
+
+    ~AuthoredRenderFeature() override
+    {
+        if (m_historyState != nullptr)
+        {
+            m_historyState->featureDestroyed = true;
+            RetireDestroyedFeatureSlots(*m_historyState);
+        }
+    }
 
     bool Build(rc::RenderBuild& build) override
     {
@@ -1793,14 +2496,17 @@ public:
             RuntimeBuildState                                                  state(desc, build, *resMgr, limits);
             const std::span<const std::variant<bool, uint32_t, float, NameID>> settingSpan(m_settings.data(),
                                                                                            m_settings.size());
-            EvalContext evalCtx{desc, settingSpan, &build, &state.texWidths, &state.texHeights, &state.bufSizes, true};
+            EvalContext                                                        evalCtx{
+                desc, settingSpan, &build, &state.texWidths, &state.texHeights, &state.bufSizes, &state.historyValid, true};
 
             std::string                      err;
+            HeapVector<PendingHistoryFrame>  stagedHistoryFrames;
             HeapVector<PreparedComputePass>  preparedComputes(desc.passes.size());
             HeapVector<PreparedTransferPass> preparedTransfers(desc.passes.size());
             HeapVector<PreparedRasterPass>   preparedRasters(desc.passes.size());
 
             bool valid = MaterializeInputsAndImports(state, err) && CreateTransientResources(state, evalCtx, err)
+                      && MaterializeHistoryResources(state, evalCtx, m_historyState.get(), stagedHistoryFrames, err)
                       && CreateExplicitVersions(state, err);
 
             for (size_t pIdx = 0u; valid && pIdx < desc.passes.size(); ++pIdx)
@@ -1842,8 +2548,30 @@ public:
                 }
             }
 
+            // In standalone mode, register TrackHistory BEFORE recording any passes so embedded
+            // Renderer::Build rejects automatic history before recording into the host graph.
+            bool anyTrackedInRenderer = false;
+            if (valid && !desc.histories.empty() && desc.historyMode == HistoryExecutionMode::eStandalone)
+            {
+                for (const CompiledHistoryResource& hist : desc.histories)
+                {
+                    if (!build.TrackHistory(state.versionTextures[hist.finalNextVersionIndex]))
+                    {
+                        err   = "TrackHistory rejected for history resource '" + std::string(hist.name.CStr()) + "'";
+                        valid = false;
+                        break;
+                    }
+                    anyTrackedInRenderer = true;
+                }
+            }
+
             if (valid)
             {
+                for (const RuntimeBuildState::PendingFallbackClear& fbClear : state.pendingFallbackClears)
+                {
+                    build.Graph().AddTransferPass(fbClear.passName).ClearTexture(fbClear.texture, {});
+                }
+
                 for (size_t pIdx = 0u; pIdx < desc.passes.size(); ++pIdx)
                 {
                     const CompiledPass& pass = desc.passes[pIdx];
@@ -1871,20 +2599,89 @@ public:
                     outputsOk = out.isTexture ? build.Output(out.portName, state.versionTextures[out.versionIndex])
                                               : build.Output(out.portName, state.versionBuffers[out.versionIndex]);
                 }
+
+                if (!desc.histories.empty() && m_historyState != nullptr)
+                {
+                    if (desc.historyMode == HistoryExecutionMode::eStandalone)
+                    {
+                        for (size_t hIdx = 0u; hIdx < stagedHistoryFrames.size(); ++hIdx)
+                        {
+                            m_historyState->trackers[hIdx].pending.push_back(stagedHistoryFrames[hIdx]);
+                        }
+                    }
+                    else if (outputsOk)
+                    {
+                        for (size_t hIdx = 0u; hIdx < stagedHistoryFrames.size(); ++hIdx)
+                        {
+                            m_historyState->trackers[hIdx].pending.push_back(stagedHistoryFrames[hIdx]);
+                        }
+                        // Strong ownership keeps pending embedded slots alive across RemoveView / feature teardown
+                        // until the host settles eDiscarded / eQueued -> eAccepted / eRejected and merges retirement.
+                        std::shared_ptr<FeatureHistoryState> strongState = m_historyState;
+                        const uint64_t                       frameId     = build.Frame();
+                        const bool                           registered  = desc.historyPolicy.registerHostManagedUpdate(
+                            build.View(), build.Instance(), frameId,
+                            [strongState, frameId](rc::RenderEvent event, const rc::ResourceRetirement* retirement) {
+                                ApplyHistorySubmissionEvent(*strongState, frameId, event, retirement);
+                            });
+                        if (!registered)
+                        {
+                            ApplyHistorySubmissionEvent(*m_historyState, frameId, rc::RenderEvent::eDiscarded, nullptr);
+                            outputsOk = false;
+                        }
+                    }
+                    else
+                    {
+                        for (HistoryResourceTracker& tracker : m_historyState->trackers)
+                        {
+                            ReclaimUnusedHistorySlots(tracker, desc.historyPolicy);
+                        }
+                    }
+                }
+
                 ok = outputsOk;
             }
-            else if (!err.empty())
+            else
             {
-                std::fprintf(stderr, "zrl runtime[%s/%s]: %s\n", desc.featureName.c_str(), build.Instance().CStr(),
-                             err.c_str());
+                if (m_historyState != nullptr)
+                {
+                    if (anyTrackedInRenderer)
+                    {
+                        for (size_t hIdx = 0u; hIdx < stagedHistoryFrames.size(); ++hIdx)
+                        {
+                            m_historyState->trackers[hIdx].pending.push_back(stagedHistoryFrames[hIdx]);
+                        }
+                    }
+                    else
+                    {
+                        for (HistoryResourceTracker& tracker : m_historyState->trackers)
+                        {
+                            ReclaimUnusedHistorySlots(tracker, desc.historyPolicy);
+                        }
+                    }
+                }
+                if (!err.empty())
+                {
+                    std::fprintf(stderr, "zrl runtime[%s/%s]: %s\n", desc.featureName.c_str(), build.Instance().CStr(),
+                                 err.c_str());
+                }
             }
         }
         return ok;
     }
 
+    void OnSubmission(uint64_t frame, rc::RenderEvent event) override
+    {
+        if (m_historyState != nullptr)
+        {
+            ApplyHistorySubmissionEvent(*m_historyState, frame, event, nullptr);
+        }
+    }
+
 private:
     std::shared_ptr<const AuthoredFeatureDesc>              m_desc;
     HeapVector<std::variant<bool, uint32_t, float, NameID>> m_settings;
+    std::shared_ptr<FeatureHistoryState>                    m_historyState;
 };
 } // namespace
 

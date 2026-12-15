@@ -770,8 +770,8 @@ bool TestAllM4NegativeCases()
             pipeline P { input target: image; step S: HistFeat { target = target; } result S.color; }
         )");
         ok                        = ok
-                                 && Expect(!rHist.Succeeded() && HasDiagnostic(rHist, "ZRL5003"),
-                                           "Negative: M6 history resource still cleanly rejected with ZRL5003");
+                                 && Expect(!rHist.Succeeded() && HasDiagnostic(rHist, "ZRL5064"),
+                                           "Negative: M6 history resource without explicit write to h.next rejected with ZRL5064");
     }
 
     // 14. Value binding layout byte size mismatch (e.g. 32-byte uniform block vs 4-byte scalar, ZRL5034)

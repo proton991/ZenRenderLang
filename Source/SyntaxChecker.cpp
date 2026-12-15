@@ -1022,6 +1022,22 @@ private:
         for (const AstHistoryResDecl& hist : feat.historyResources)
         {
             RecordPassSymbol(symbolNames, symbolSpans, feat.name.name, hist.name.name, hist.name.span, "history resource");
+            if (hist.hasInvalid)
+            {
+                if (hist.invalidSource.hasSecond)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eResolve, "ZRL5062", hist.invalidSource.span,
+                                     "History 'invalid' flag must reference a single bool feature input", feat.name.name,
+                                     hist.name.name);
+                }
+                else if (FindPort(feat.inputs, hist.invalidSource.first.name) == nullptr)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eResolve, "ZRL5062", hist.invalidSource.span,
+                                     "History 'invalid' references undeclared feature input '" + hist.invalidSource.first.name
+                                         + "'",
+                                     feat.name.name, hist.name.name);
+                }
+            }
         }
         for (const AstVersionDecl& ver : feat.versions)
         {

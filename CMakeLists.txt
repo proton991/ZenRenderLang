@@ -81,6 +81,7 @@ add_library(ZenRenderLangCompiler STATIC
     Source/DiagnosticSink.cpp
     Source/SourceResolver.cpp
     Source/HostContracts.cpp
+    Source/HistoryStorage.cpp
     Source/Lexer.cpp
     Source/Parser.cpp
     Source/ModuleLoader.cpp
@@ -119,6 +120,7 @@ if(ZRL_BUILD_EXAMPLES)
     if(ZRL_BUILD_GPU_TESTS AND TARGET ZenRHI::Vulkan)
         add_subdirectory(Examples/ComputeHost)
         add_subdirectory(Examples/RasterHost)
+        add_subdirectory(Examples/TemporalHost)
     endif()
 endif()
 

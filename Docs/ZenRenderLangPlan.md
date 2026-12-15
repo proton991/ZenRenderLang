@@ -185,9 +185,9 @@ Execute in order. Each milestone is a reviewable change. Commit or otherwise ide
 
 ### M6 · Temporal resources and error recovery
 
-- [ ] Build a small deterministic temporal effect using externally compiled shaders. Choose a predictable recurrence with an exact expected sequence and explicit initialization. Exercise standalone and host-managed submission paths.
-- [ ] Cover two views, repeated instances, bypass, preparation, invalid graphs, cancellation, rejected provisional work, resize, camera cuts, view destruction and resource retirement. Use controlled test doubles for rejection cases unsafe to induce on hardware.
-- [ ] Test a live edit with queued work. Check that incompatible state is reset, unrelated views stay isolated and teardown leaves no borrowed resources dangling.
+- [x] Build a small deterministic temporal effect using externally compiled shaders. Choose a predictable recurrence with an exact expected sequence and explicit initialization. Exercise standalone and host-managed submission paths.
+- [x] Cover two views, repeated instances, bypass, preparation, invalid graphs, cancellation, rejected provisional work, resize, camera cuts, view destruction and resource retirement. Use controlled test doubles for rejection cases unsafe to induce on hardware.
+- [x] Test a live edit with queued work. Check that incompatible state is reset, unrelated views stay isolated and teardown leaves no borrowed resources dangling.
 
 **Review gate** — Record the expected and observed values after every frame and outcome. The manager checks that rejected work never becomes accepted history and that acceptance alone never frees in-flight storage.
 

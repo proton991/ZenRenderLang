@@ -42,7 +42,9 @@ enum class ResourceOrigin : uint8_t
 {
     eLogicalPin = 0,
     eHostImport,
-    eTransient
+    eTransient,
+    eHistoryPrev,
+    eHistoryNext
 };
 
 enum class ImportContentsKind : uint8_t
@@ -74,6 +76,8 @@ enum class CompiledExprKind : uint8_t
     eTexWidth,
     eTexHeight,
     eBufSize,
+    eHistoryValid,
+    eHistoryInvalid,
     eUnaryNeg,
     eAdd,
     eSub,
@@ -104,6 +108,7 @@ struct CompiledResource
     bool                              isTexture{false};
     ResourceOrigin                    origin{ResourceOrigin::eTransient};
     size_t                            inputSlot{kInvalidAstIndex};
+    size_t                            historyIndex{kInvalidAstIndex};
     ImportContentsKind                importContents{ImportContentsKind::eUndefined};
     bool                              formatFromResource{false};
     DataFormat                        format{DataFormat::eUndefined};
@@ -226,23 +231,39 @@ struct CompiledOutputBinding
     size_t     versionIndex{kInvalidAstIndex};
 };
 
+struct CompiledHistoryResource
+{
+    NameID name;
+    size_t prevAllocIndex{kInvalidAstIndex};
+    size_t nextAllocIndex{kInvalidAstIndex};
+    size_t prevBaseVersionIndex{kInvalidAstIndex};
+    size_t nextBaseVersionIndex{kInvalidAstIndex};
+    size_t invalidInputSlot{kInvalidAstIndex};
+    size_t finalNextVersionIndex{kInvalidAstIndex};
+    bool   readsPrev{false};
+    bool   usesValidityExpr{false};
+};
+
 struct AuthoredFeatureDesc
 {
-    std::string                        featureName;
-    bool                               allowCulling{false};
-    HeapVector<CompiledInputSlot>      inputs;
-    HeapVector<CompiledSettingSlot>    settings;
-    HeapVector<CompiledResource>       resources;
-    HeapVector<CompiledVersion>        versions;
-    HeapVector<CompiledExprNode>       exprNodes;
-    HeapVector<CompiledPass>           passes;
-    HeapVector<CompiledOutputBinding>  outputs;
-    std::optional<DeviceLimits>        staticDeviceLimits;
-    uint64_t                           contractRevision{1u};
-    uint32_t                           maxExprDepth{kMaxCompiledExprDepth};
-    std::function<RHIShader*(NameID)>  resolveShader;
-    std::function<RHISampler*(NameID)> resolveSampler;
-    std::function<const RHIGPUInfo*()> queryGpuInfo;
+    std::string                         featureName;
+    bool                                allowCulling{false};
+    HeapVector<CompiledInputSlot>       inputs;
+    HeapVector<CompiledSettingSlot>     settings;
+    HeapVector<CompiledResource>        resources;
+    HeapVector<CompiledHistoryResource> histories;
+    HeapVector<CompiledVersion>         versions;
+    HeapVector<CompiledExprNode>        exprNodes;
+    HeapVector<CompiledPass>            passes;
+    HeapVector<CompiledOutputBinding>   outputs;
+    std::optional<DeviceLimits>         staticDeviceLimits;
+    uint64_t                            contractRevision{1u};
+    uint32_t                            maxExprDepth{kMaxCompiledExprDepth};
+    HistoryExecutionMode                historyMode{HistoryExecutionMode::eStandalone};
+    HistoryStoragePolicy                historyPolicy;
+    std::function<RHIShader*(NameID)>   resolveShader;
+    std::function<RHISampler*(NameID)>  resolveSampler;
+    std::function<const RHIGPUInfo*()>  queryGpuInfo;
 };
 
 struct EvalValue
@@ -262,6 +283,7 @@ struct EvalContext
     const HeapVector<uint32_t>*                                  texWidths{nullptr};
     const HeapVector<uint32_t>*                                  texHeights{nullptr};
     const HeapVector<uint64_t>*                                  bufSizes{nullptr};
+    const HeapVector<bool>*                                      historyValid{nullptr};
     bool                                                         allowDynamic{false};
 };
 

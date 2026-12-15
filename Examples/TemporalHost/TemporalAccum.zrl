@@ -1,0 +1,85 @@
+// M6 deterministic temporal accumulation example with explicit invalid-history path,
+// gate/bypass, camera cut invalidation, dynamic resize extents, and downstream post-processing.
+
+feature TemporalAccumFeature {
+    input width: uint32;
+    input height: uint32;
+    input cut: bool;
+    input stepDelta: uint32;
+    input seedValue: uint32;
+    output color: texture<R8G8B8A8UNORM>;
+
+    history accum: texture {
+        format: R8G8B8A8UNORM;
+        extent: (width, height);
+        usage: [Storage, TransferSrc, TransferDst];
+        invalid: cut;
+    };
+    version accumNext = next(accum.next);
+
+    pass Accumulate: compute {
+        program: "TemporalStep";
+        bind storage_image("PrevHistory") = accum.prev;
+        bind storage_image("NextHistory") = accumNext full_write;
+        bind value("HistoryValidParam") = accum.valid;
+        bind value("StepParam") = stepDelta;
+        bind value("SeedParam") = seedValue;
+        dispatch(ceil_div(width, 8), ceil_div(height, 8), 1) workgroup(8, 8, 1);
+    }
+
+    output color = accumNext;
+}
+
+feature TemporalPostFeature {
+    input source: texture<R8G8B8A8UNORM>;
+    input target: image;
+    setting bias: uint32 = 0 range 0..255;
+    output color: texture<R8G8B8A8UNORM>;
+
+    import dst = texture(target, contents: undefined);
+    version dstW = next(dst);
+
+    pass ApplyPost: compute {
+        program: "TemporalPost";
+        bind storage_image("InImage") = source;
+        bind storage_image("OutImage") = dstW full_write;
+        bind value("PostParam") = setting.bias;
+        dispatch(ceil_div(dst.width, 8), ceil_div(dst.height, 8), 1) workgroup(8, 8, 1);
+    }
+
+    output color = dstW;
+}
+
+pipeline TemporalAccumDemo {
+    input target: image;
+    input fallback: image;
+    input width: uint32;
+    input height: uint32;
+    input enabled: bool;
+    input cut: bool;
+    input stepDelta: uint32;
+    input seedValue: uint32;
+
+    step FallbackRead: TextureInput {
+        image = fallback;
+    }
+
+    step Accum: TemporalAccumFeature when enabled {
+        width = width;
+        height = height;
+        cut = cut;
+        stepDelta = stepDelta;
+        seedValue = seedValue;
+        bypass {
+            color = FallbackRead.color;
+        }
+    }
+
+    step Post: TemporalPostFeature {
+        source = Accum.color;
+        target = target;
+        setting bias = 0;
+    }
+
+    result Post.color;
+}

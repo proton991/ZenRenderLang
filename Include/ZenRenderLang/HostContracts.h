@@ -2,6 +2,7 @@
 
 #include "ZenFoundation/Templates/HeapVector.h"
 #include "ZenFoundation/Templates/NameID.h"
+#include "ZenRender/Renderer/RenderPipeline.h"
 #include "ZenRHI/RHICommon.h"
 #include "ZenRHI/RHIResource.h"
 #include <array>
@@ -126,12 +127,65 @@ struct DeviceLimits
     static DeviceLimits FromGPUInfo(const RHIGPUInfo& gpu);
 };
 
+enum class HistoryExecutionMode : uint8_t
+{
+    eStandalone = 0, // Renderer::Render / Renderer::Prepare owns submission and TrackHistory.
+    eHostManaged     // Embedded Renderer::Build: host owns submission, history handoff, and retirement.
+};
+
+struct HistoryTextureRequest
+{
+    uint64_t                          viewId{0u};
+    NameID                            instancePath;
+    NameID                            resourceName;
+    uint32_t                          width{0u};
+    uint32_t                          height{0u};
+    DataFormat                        format{DataFormat::eUndefined};
+    RHIFlags<RHITextureUsageFlagBits> usageFlags;
+};
+
+struct HistoryEventInfo
+{
+    uint64_t        viewId{0u};
+    NameID          instancePath;
+    NameID          resourceName;
+    uint64_t        frame{0u};
+    rc::RenderEvent event{rc::RenderEvent::eDiscarded};
+    uint64_t        prevTextureId{0u};
+    uint64_t        nextTextureId{0u};
+    bool            historyValid{false};
+    bool            reusedNextSlot{false};
+};
+
+// Reusable host-owned persistent storage policy for authored history resources.
+// Lifetime contract:
+// - All callbacks execute on the render owner.
+// - Allocated textures and retirement services must remain valid through recorded graphs and GPU retirement.
+// - In eHostManaged mode, registerHostManagedUpdate stages each participating feature's submission callback
+//   so the host delivers eDiscarded / eQueued / eAccepted / eRejected and merges ResourceRetirement.
+struct HistoryStoragePolicy
+{
+    using HostSubmissionCallback = std::function<void(rc::RenderEvent, const rc::ResourceRetirement*)>;
+
+    uint64_t                                                                       policyRevision{1u};
+    std::function<RHIResourcePtr<RHITexture>(const HistoryTextureRequest&)>        allocateTexture;
+    std::function<rc::ResourceRetirement()>                                        captureRetirement;
+    std::function<bool(const rc::ResourceRetirement&)>                             isRetired;
+    std::function<void(RHIResourcePtr<RHITexture>, const rc::ResourceRetirement&)> retireTexture;
+    std::function<bool(uint64_t viewId, NameID instancePath, uint64_t frame, HostSubmissionCallback callback)>
+                                                 registerHostManagedUpdate;
+    std::function<void(const HistoryEventInfo&)> onHistoryEvent;
+};
+
 // Host-supplied contracts and runtime resolution callbacks for authored pass features.
 // Lifetime contract:
 // - Program metadata and device limits are copied into immutable compiled descriptions.
-// - Runtime resolvers (resolveShader, resolveSampler, queryGpuInfo) are captured by candidate factories.
-// - Any borrowed RHIShader*, RHISampler*, or RHIGPUInfo* returned by callbacks must remain owned by the
+// - Runtime resolvers (resolveShader, resolveSampler, queryGpuInfo, historyPolicy) are captured by candidate factories.
+// - Any borrowed RHIShader*, RHISampler*, RHIGPUInfo*, or host history storage must remain owned by the
 //   host and outlive all recorded graphs and pending GPU retirement.
+// - History reuse across Renderer::Configure is disabled by default (empty historyKey). Set allowHistoryReuse = true
+//   with a non-empty serviceIdentity (and offline ProgramContracts with nonzero revisions) ONLY when all factory
+//   captures and host services remain valid across compatible replacements.
 struct HostContract
 {
     HeapVector<ProgramContract>        programs;
@@ -139,6 +193,10 @@ struct HostContract
     std::optional<DeviceLimits>        deviceLimits;
     bool                               requireProgramContracts{false};
     uint64_t                           contractRevision{1u};
+    bool                               allowHistoryReuse{false};
+    std::string                        serviceIdentity;
+    HistoryExecutionMode               historyMode{HistoryExecutionMode::eStandalone};
+    HistoryStoragePolicy               historyPolicy;
     std::function<RHIShader*(NameID)>  resolveShader;
     std::function<RHISampler*(NameID)> resolveSampler;
     std::function<const RHIGPUInfo*()> queryGpuInfo;

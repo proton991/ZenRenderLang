@@ -1,6 +1,8 @@
 #include "AuthoredFeatureIR.h"
 #include "FormatNames.h"
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <limits>
 #include <typeindex>
 #include <utility>
@@ -9,6 +11,352 @@ namespace zen::zrl::detail
 {
 namespace
 {
+struct HistoryKeyHasher
+{
+    uint64_t h1{0xcbf29ce484222325ull};
+    uint64_t h2{0x84222325cbf29ce4ull};
+
+    void MixByte(uint8_t byte)
+    {
+        h1 ^= static_cast<uint64_t>(byte);
+        h1 *= 0x100000001b3ull;
+        h2 ^= static_cast<uint64_t>(byte ^ 0xa5u);
+        h2 *= 0x100000001b3ull;
+        h2  = (h2 << 7u) | (h2 >> 57u);
+    }
+
+    void MixBytes(const void* data, size_t size)
+    {
+        const uint8_t* ptr = static_cast<const uint8_t*>(data);
+        for (size_t i = 0u; i < size; ++i)
+        {
+            MixByte(ptr[i]);
+        }
+    }
+
+    void MixU64(uint64_t value)
+    {
+        MixBytes(&value, sizeof(value));
+    }
+
+    void MixU32(uint32_t value)
+    {
+        MixBytes(&value, sizeof(value));
+    }
+
+    void MixBool(bool value)
+    {
+        MixByte(value ? 1u : 0u);
+    }
+
+    void MixString(std::string_view value)
+    {
+        MixU64(static_cast<uint64_t>(value.size()));
+        if (!value.empty())
+        {
+            MixBytes(value.data(), value.size());
+        }
+    }
+
+    void MixName(NameID name)
+    {
+        MixString(name.IsNone() ? std::string_view{} : std::string_view(name.CStr()));
+    }
+
+    void MixVariant(const std::variant<bool, uint32_t, float, NameID>& value)
+    {
+        MixU32(static_cast<uint32_t>(value.index()));
+        if (const bool* b = std::get_if<bool>(&value))
+        {
+            MixBool(*b);
+        }
+        else if (const uint32_t* u = std::get_if<uint32_t>(&value))
+        {
+            MixU32(*u);
+        }
+        else if (const float* f = std::get_if<float>(&value))
+        {
+            uint32_t bits = 0u;
+            std::memcpy(&bits, f, sizeof(bits));
+            MixU32(bits);
+        }
+        else if (const NameID* n = std::get_if<NameID>(&value))
+        {
+            MixName(*n);
+        }
+    }
+
+    std::string Finalize() const
+    {
+        char buf[48]{};
+        std::snprintf(buf, sizeof(buf), "zrl.hk.%016llx.%016llx", static_cast<unsigned long long>(h1),
+                      static_cast<unsigned long long>(h2));
+        return std::string(buf);
+    }
+};
+
+NameID ComputeAuthoredHistoryKey(const AuthoredFeatureDesc& desc, std::string_view registeredName, const HostContract& host)
+{
+    NameID key;
+    bool   eligible = host.allowHistoryReuse && !host.serviceIdentity.empty();
+
+    if (eligible && !desc.histories.empty())
+    {
+        const bool policyComplete =
+            static_cast<bool>(host.historyPolicy.allocateTexture) && static_cast<bool>(host.historyPolicy.captureRetirement)
+            && static_cast<bool>(host.historyPolicy.isRetired) && static_cast<bool>(host.historyPolicy.retireTexture)
+            && (host.historyMode != HistoryExecutionMode::eHostManaged
+                || static_cast<bool>(host.historyPolicy.registerHostManagedUpdate));
+        if (!policyComplete)
+        {
+            eligible = false;
+        }
+    }
+
+    for (size_t i = 0u; eligible && i < desc.passes.size(); ++i)
+    {
+        const CompiledPass& pass = desc.passes[i];
+        if (pass.kind == CompiledPassKind::eCompute || pass.kind == CompiledPassKind::eRaster)
+        {
+            if (!pass.hasOfflineContract || pass.offlineContract.revision == 0u)
+            {
+                eligible = false;
+            }
+        }
+    }
+
+    if (eligible)
+    {
+        HistoryKeyHasher hasher;
+        hasher.MixString("zrl.authored.history.v1");
+        hasher.MixString(registeredName);
+        hasher.MixString(desc.featureName);
+        hasher.MixBool(desc.allowCulling);
+        hasher.MixString(host.serviceIdentity);
+        hasher.MixU64(host.contractRevision);
+        hasher.MixU32(static_cast<uint32_t>(host.historyMode));
+        hasher.MixU64(host.historyPolicy.policyRevision);
+        hasher.MixBool(static_cast<bool>(host.historyPolicy.allocateTexture));
+        hasher.MixBool(static_cast<bool>(host.historyPolicy.captureRetirement));
+        hasher.MixBool(static_cast<bool>(host.historyPolicy.isRetired));
+        hasher.MixBool(static_cast<bool>(host.historyPolicy.retireTexture));
+        hasher.MixBool(static_cast<bool>(host.historyPolicy.registerHostManagedUpdate));
+        hasher.MixBool(static_cast<bool>(host.resolveShader));
+        hasher.MixBool(static_cast<bool>(host.resolveSampler));
+        hasher.MixBool(static_cast<bool>(host.queryGpuInfo));
+
+        hasher.MixBool(desc.staticDeviceLimits.has_value());
+        if (desc.staticDeviceLimits.has_value())
+        {
+            const DeviceLimits& lim = *desc.staticDeviceLimits;
+            hasher.MixU32(lim.maxComputeWorkGroupSize[0]);
+            hasher.MixU32(lim.maxComputeWorkGroupSize[1]);
+            hasher.MixU32(lim.maxComputeWorkGroupSize[2]);
+            hasher.MixU32(lim.maxComputeWorkGroupInvocations);
+            hasher.MixU32(lim.maxComputeWorkGroupCount[0]);
+            hasher.MixU32(lim.maxComputeWorkGroupCount[1]);
+            hasher.MixU32(lim.maxComputeWorkGroupCount[2]);
+            hasher.MixU32(lim.maxStorageBufferRange);
+            hasher.MixU32(lim.maxColorAttachments);
+            hasher.MixU32(lim.maxBoundDescriptorSets);
+            hasher.MixU32(lim.maxTextureDimension2D);
+        }
+
+        hasher.MixU64(desc.inputs.size());
+        for (const CompiledInputSlot& in : desc.inputs)
+        {
+            hasher.MixName(in.name);
+            hasher.MixU32(static_cast<uint32_t>(in.kind));
+            hasher.MixU32(static_cast<uint32_t>(in.expectedFormat));
+        }
+
+        hasher.MixU64(desc.settings.size());
+        for (const CompiledSettingSlot& s : desc.settings)
+        {
+            hasher.MixName(s.name);
+            hasher.MixU32(static_cast<uint32_t>(s.kind));
+            hasher.MixVariant(s.defaultValue);
+        }
+
+        hasher.MixU64(desc.resources.size());
+        for (const CompiledResource& r : desc.resources)
+        {
+            hasher.MixName(r.name);
+            hasher.MixBool(r.isTexture);
+            hasher.MixU32(static_cast<uint32_t>(r.origin));
+            hasher.MixU64(r.inputSlot);
+            hasher.MixU64(r.historyIndex);
+            hasher.MixU32(static_cast<uint32_t>(r.importContents));
+            hasher.MixBool(r.formatFromResource);
+            hasher.MixU32(static_cast<uint32_t>(r.format));
+            hasher.MixU64(r.formatSourceAlloc);
+            hasher.MixU64(r.extentXExpr);
+            hasher.MixU64(r.extentYExpr);
+            hasher.MixU64(r.sizeExpr);
+            hasher.MixU64(static_cast<uint64_t>(int64_t(r.texUsage)));
+            hasher.MixU64(static_cast<uint64_t>(int64_t(r.bufUsage)));
+            hasher.MixBool(r.initialDefined);
+        }
+
+        hasher.MixU64(desc.histories.size());
+        for (const CompiledHistoryResource& h : desc.histories)
+        {
+            hasher.MixName(h.name);
+            hasher.MixU64(h.prevAllocIndex);
+            hasher.MixU64(h.nextAllocIndex);
+            hasher.MixU64(h.prevBaseVersionIndex);
+            hasher.MixU64(h.nextBaseVersionIndex);
+            hasher.MixU64(h.invalidInputSlot);
+            hasher.MixU64(h.finalNextVersionIndex);
+            hasher.MixBool(h.readsPrev);
+            hasher.MixBool(h.usesValidityExpr);
+        }
+
+        hasher.MixU64(desc.versions.size());
+        for (const CompiledVersion& v : desc.versions)
+        {
+            hasher.MixName(v.name);
+            hasher.MixU64(v.allocIndex);
+            hasher.MixU64(v.prevVersionIndex);
+            hasher.MixU64(v.nextVersionIndex);
+            hasher.MixU32(v.versionNumber);
+            hasher.MixU64(v.producerPassIndex);
+            hasher.MixBool(v.guaranteedDefined);
+        }
+
+        hasher.MixU64(desc.exprNodes.size());
+        for (const CompiledExprNode& e : desc.exprNodes)
+        {
+            hasher.MixU32(static_cast<uint32_t>(e.type));
+            hasher.MixU32(static_cast<uint32_t>(e.kind));
+            hasher.MixU64(e.uintVal);
+            uint32_t fbits = 0u;
+            std::memcpy(&fbits, &e.floatVal, sizeof(fbits));
+            hasher.MixU32(fbits);
+            hasher.MixBool(e.boolVal);
+            hasher.MixName(e.nameVal);
+            hasher.MixU64(e.slotIndex);
+            hasher.MixU64(e.left);
+            hasher.MixU64(e.right);
+        }
+
+        hasher.MixU64(desc.passes.size());
+        for (const CompiledPass& p : desc.passes)
+        {
+            hasher.MixName(p.name);
+            hasher.MixU32(static_cast<uint32_t>(p.kind));
+            hasher.MixBool(p.allowCulling);
+            hasher.MixBool(p.neverCull);
+            hasher.MixName(p.programName);
+            hasher.MixBool(p.hasOfflineContract);
+            if (p.hasOfflineContract)
+            {
+                const ProgramContract& pc = p.offlineContract;
+                hasher.MixString(pc.name);
+                hasher.MixU64(static_cast<uint64_t>(int64_t(pc.stages)));
+                hasher.MixU32(static_cast<uint32_t>(pc.dispatchDomain));
+                hasher.MixU32(pc.workgroupSize[0]);
+                hasher.MixU32(pc.workgroupSize[1]);
+                hasher.MixU32(pc.workgroupSize[2]);
+                hasher.MixBool(pc.boundsChecked);
+                hasher.MixBool(pc.guaranteesFullRasterCoverage);
+                hasher.MixString(pc.elementCountBinding);
+                hasher.MixBool(pc.hasVertexInputs);
+                hasher.MixBool(pc.hasColorOutputInfo);
+                hasher.MixU64(pc.revision);
+                hasher.MixU64(pc.colorOutputs.size());
+                for (const ProgramColorOutputContract& co : pc.colorOutputs)
+                {
+                    hasher.MixU32(co.location);
+                    hasher.MixU32(static_cast<uint32_t>(co.type));
+                }
+                hasher.MixU64(pc.bindings.size());
+                for (const ProgramBindingContract& bc : pc.bindings)
+                {
+                    hasher.MixString(bc.name);
+                    hasher.MixU32(static_cast<uint32_t>(bc.kind));
+                    hasher.MixBool(bc.readable);
+                    hasher.MixBool(bc.writable);
+                    hasher.MixBool(bc.combinedSampler);
+                    hasher.MixU32(bc.valueByteSize);
+                    hasher.MixU32(static_cast<uint32_t>(bc.valueScalarKind));
+                    hasher.MixU32(bc.elementByteSize);
+                    hasher.MixU32(static_cast<uint32_t>(bc.storageImageFormat));
+                    hasher.MixU32(bc.arraySize);
+                }
+            }
+            hasher.MixU64(p.elementCountBindIndex);
+            hasher.MixU64(p.binds.size());
+            for (const CompiledComputeBind& b : p.binds)
+            {
+                hasher.MixName(b.glslName);
+                hasher.MixU32(static_cast<uint32_t>(b.kind));
+                hasher.MixU64(b.versionIndex);
+                hasher.MixName(b.samplerName);
+                hasher.MixBool(b.hasSampler);
+                hasher.MixU64(b.valueExpr);
+                hasher.MixU32(static_cast<uint32_t>(b.valueType));
+                hasher.MixU32(b.valueByteSize);
+                hasher.MixU32(static_cast<uint32_t>(b.requiredScalarKind));
+                hasher.MixBool(b.fullWrite);
+                hasher.MixBool(b.readable);
+                hasher.MixBool(b.writable);
+                hasher.MixBool(b.accessKnownOffline);
+                hasher.MixU32(b.elementByteSize);
+                hasher.MixU32(static_cast<uint32_t>(b.requiredImageFormat));
+            }
+            hasher.MixU64(p.dispatchX);
+            hasher.MixU64(p.dispatchY);
+            hasher.MixU64(p.dispatchZ);
+            hasher.MixBool(p.hasWorkgroup);
+            hasher.MixU64(p.workgroupX);
+            hasher.MixU64(p.workgroupY);
+            hasher.MixU64(p.workgroupZ);
+            hasher.MixU64(p.copyBuffers.size());
+            for (const CompiledCopyBuffer& cb : p.copyBuffers)
+            {
+                hasher.MixU64(cb.srcVersion);
+                hasher.MixU64(cb.dstVersion);
+                hasher.MixU64(cb.srcOffsetExpr);
+                hasher.MixU64(cb.dstOffsetExpr);
+                hasher.MixU64(cb.sizeExpr);
+            }
+            hasher.MixU64(p.copyTextures.size());
+            for (const CompiledCopyTexture& ct : p.copyTextures)
+            {
+                hasher.MixU64(ct.srcVersion);
+                hasher.MixU64(ct.dstVersion);
+            }
+            hasher.MixU64(p.colorAttachments.size());
+            for (const CompiledColorAttachment& att : p.colorAttachments)
+            {
+                hasher.MixU32(att.slot);
+                hasher.MixU64(att.versionIndex);
+                hasher.MixU32(static_cast<uint32_t>(att.loadOp));
+                hasher.MixU32(static_cast<uint32_t>(att.storeOp));
+                hasher.MixBool(att.fullWrite);
+            }
+            hasher.MixBool(p.hasViewport);
+            hasher.MixU64(p.viewportX);
+            hasher.MixU64(p.viewportY);
+            hasher.MixU64(p.viewportW);
+            hasher.MixU64(p.viewportH);
+        }
+
+        hasher.MixU64(desc.outputs.size());
+        for (const CompiledOutputBinding& out : desc.outputs)
+        {
+            hasher.MixName(out.portName);
+            hasher.MixBool(out.isTexture);
+            hasher.MixU32(static_cast<uint32_t>(out.expectedFormat));
+            hasher.MixU64(out.versionIndex);
+        }
+
+        key = NameID(hasher.Finalize());
+    }
+    return key;
+}
+
 class AuthoredCompilerState
 {
 public:
@@ -28,6 +376,8 @@ public:
         m_desc->allowCulling       = m_feat.allowCulling;
         m_desc->staticDeviceLimits = m_host.deviceLimits;
         m_desc->contractRevision   = m_host.contractRevision;
+        m_desc->historyMode        = m_host.historyMode;
+        m_desc->historyPolicy      = m_host.historyPolicy;
         m_desc->resolveShader      = m_host.resolveShader;
         m_desc->resolveSampler     = m_host.resolveSampler;
         m_desc->queryGpuInfo       = m_host.queryGpuInfo;
@@ -37,13 +387,6 @@ public:
     {
         bool ok     = false;
         outCompiled = CompiledAuthoredFeature{};
-
-        for (const AstHistoryResDecl& hist : m_feat.historyResources)
-        {
-            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5003", hist.span,
-                             "History resource '" + hist.name.name + "' is not implemented until M6", m_feat.name.name,
-                             hist.name.name);
-        }
 
         if (!m_sink.HasErrors())
         {
@@ -69,15 +412,18 @@ public:
                 AddUniqueString(outCompiled.deferredChecks,
                                 "Device compute/storage limits not supplied offline; will validate against live GPU limits");
             }
+            if (!m_desc->histories.empty() && !m_host.historyPolicy.allocateTexture)
+            {
+                AddUniqueString(outCompiled.deferredChecks,
+                                "Persistent history storage policy not supplied offline; required at device execution");
+            }
 
-            // Non-temporal M4 features keep historyKey empty so Renderer::Configure always constructs
-            // fresh instances reflecting any expression, copy-range, or service change.
             const std::shared_ptr<const AuthoredFeatureDesc> immutableDesc = m_desc;
             outCompiled.featureType.name                                   = NameID(m_registeredName);
             outCompiled.featureType.allowCulling                           = m_feat.allowCulling;
-            outCompiled.featureType.historyKey                             = NameID{};
-            outCompiled.featureType.create                                 = AuthoredFeatureFactory{immutableDesc};
-            ok                                                             = true;
+            outCompiled.featureType.historyKey = ComputeAuthoredHistoryKey(*immutableDesc, m_registeredName, m_host);
+            outCompiled.featureType.create     = AuthoredFeatureFactory{immutableDesc};
+            ok                                 = true;
         }
         return ok;
     }
@@ -140,6 +486,86 @@ private:
             }
         }
         return found;
+    }
+
+    size_t FindHistoryByName(std::string_view name) const
+    {
+        size_t found = kInvalidAstIndex;
+        for (size_t i = 0u; i < m_desc->histories.size(); ++i)
+        {
+            if (std::string_view(m_desc->histories[i].name.CStr()) == name)
+            {
+                found = i;
+                break;
+            }
+        }
+        return found;
+    }
+
+    size_t ResolveResourceRefVersion(const AstResourceRef& ref,
+                                     std::string_view      contextPath,
+                                     std::string_view      pinName,
+                                     std::string_view      usageContext)
+    {
+        size_t       resolved = kInvalidAstIndex;
+        const size_t histIdx  = FindHistoryByName(ref.name.name);
+        if (histIdx != kInvalidAstIndex)
+        {
+            if (ref.qualifier == AstResourceQualifier::ePrev)
+            {
+                resolved = m_desc->histories[histIdx].prevBaseVersionIndex;
+            }
+            else if (ref.qualifier == AstResourceQualifier::eNext)
+            {
+                resolved = m_desc->histories[histIdx].nextBaseVersionIndex;
+            }
+            else
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5061", ref.span,
+                                 "History resource '" + ref.name.name + "' in " + std::string(usageContext)
+                                     + " must be qualified as '" + ref.name.name + ".prev' or '" + ref.name.name + ".next'",
+                                 contextPath, pinName);
+            }
+        }
+        else if (ref.qualifier != AstResourceQualifier::eNone)
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5060", ref.qualifierSpan,
+                             "History qualifier '.prev'/'.next' is only valid on history resources, not '" + ref.name.name
+                                 + "'",
+                             contextPath, pinName);
+        }
+        else
+        {
+            resolved = FindVersionByName(ref.name.name);
+            if (resolved == kInvalidAstIndex)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5015", ref.span,
+                                 std::string(usageContext) + " references undeclared resource '" + ref.name.name + "'",
+                                 contextPath, pinName);
+            }
+        }
+        return resolved;
+    }
+
+    size_t ResolveFormatSourceAlloc(const AstFormatExpr& fmtExpr) const
+    {
+        size_t       allocIdx = kInvalidAstIndex;
+        const size_t histIdx  = FindHistoryByName(fmtExpr.resourceRef.name.name);
+        if (histIdx != kInvalidAstIndex)
+        {
+            allocIdx = (fmtExpr.resourceRef.qualifier == AstResourceQualifier::ePrev)
+                         ? m_desc->histories[histIdx].prevAllocIndex
+                         : m_desc->histories[histIdx].nextAllocIndex;
+        }
+        else if (fmtExpr.resourceRef.qualifier == AstResourceQualifier::eNone)
+        {
+            const size_t srcVer = FindVersionByName(fmtExpr.resourceRef.name.name);
+            if (srcVer != kInvalidAstIndex)
+            {
+                allocIdx = m_desc->versions[srcVer].allocIndex;
+            }
+        }
+        return allocIdx;
     }
 
     size_t FindOutputPortIndex(std::string_view name) const
@@ -495,45 +921,90 @@ private:
                 }
                 else if (ast.kind == AstExprKind::eMemberAccess)
                 {
-                    const size_t verIdx = FindVersionByName(ast.ident.name);
-                    if (verIdx == kInvalidAstIndex)
+                    const size_t histIdx = FindHistoryByName(ast.ident.name);
+                    if (histIdx != kInvalidAstIndex)
                     {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5043", ast.ident.span,
-                                         "Unknown resource '" + ast.ident.name + "' in member access '." + ast.member.name
-                                             + "'",
-                                         contextPath, ast.ident.name);
-                    }
-                    else
-                    {
-                        const size_t            allocIdx = m_desc->versions[verIdx].allocIndex;
-                        const CompiledResource& alloc    = m_desc->resources[allocIdx];
-                        if (alloc.isTexture && (ast.member.name == "width" || ast.member.name == "x"))
+                        CompiledHistoryResource& hist = m_desc->histories[histIdx];
+                        if (ast.member.name == "valid")
+                        {
+                            node.kind             = CompiledExprKind::eHistoryValid;
+                            node.type             = ExprValueType::eBool;
+                            node.slotIndex        = histIdx;
+                            hist.usesValidityExpr = true;
+                            compiledIdx           = PushCompiledExpr(node, outType);
+                        }
+                        else if (ast.member.name == "invalid")
+                        {
+                            node.kind             = CompiledExprKind::eHistoryInvalid;
+                            node.type             = ExprValueType::eBool;
+                            node.slotIndex        = histIdx;
+                            hist.usesValidityExpr = true;
+                            compiledIdx           = PushCompiledExpr(node, outType);
+                        }
+                        else if (ast.member.name == "width" || ast.member.name == "x")
                         {
                             node.kind      = CompiledExprKind::eTexWidth;
                             node.type      = ExprValueType::eUInt;
-                            node.slotIndex = allocIdx;
+                            node.slotIndex = hist.nextAllocIndex;
                             compiledIdx    = PushCompiledExpr(node, outType);
                         }
-                        else if (alloc.isTexture && (ast.member.name == "height" || ast.member.name == "y"))
+                        else if (ast.member.name == "height" || ast.member.name == "y")
                         {
                             node.kind      = CompiledExprKind::eTexHeight;
                             node.type      = ExprValueType::eUInt;
-                            node.slotIndex = allocIdx;
-                            compiledIdx    = PushCompiledExpr(node, outType);
-                        }
-                        else if (!alloc.isTexture && ast.member.name == "size")
-                        {
-                            node.kind      = CompiledExprKind::eBufSize;
-                            node.type      = ExprValueType::eUInt;
-                            node.slotIndex = allocIdx;
+                            node.slotIndex = hist.nextAllocIndex;
                             compiledIdx    = PushCompiledExpr(node, outType);
                         }
                         else
                         {
                             m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5043", ast.member.span,
-                                             "Unsupported property '." + ast.member.name + "' on "
-                                                 + (alloc.isTexture ? "texture '" : "buffer '") + ast.ident.name + "'",
+                                             "Unsupported property '." + ast.member.name + "' on history texture '"
+                                                 + ast.ident.name + "'",
                                              contextPath, ast.ident.name);
+                        }
+                    }
+                    else
+                    {
+                        const size_t verIdx = FindVersionByName(ast.ident.name);
+                        if (verIdx == kInvalidAstIndex)
+                        {
+                            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5043", ast.ident.span,
+                                             "Unknown resource '" + ast.ident.name + "' in member access '." + ast.member.name
+                                                 + "'",
+                                             contextPath, ast.ident.name);
+                        }
+                        else
+                        {
+                            const size_t            allocIdx = m_desc->versions[verIdx].allocIndex;
+                            const CompiledResource& alloc    = m_desc->resources[allocIdx];
+                            if (alloc.isTexture && (ast.member.name == "width" || ast.member.name == "x"))
+                            {
+                                node.kind      = CompiledExprKind::eTexWidth;
+                                node.type      = ExprValueType::eUInt;
+                                node.slotIndex = allocIdx;
+                                compiledIdx    = PushCompiledExpr(node, outType);
+                            }
+                            else if (alloc.isTexture && (ast.member.name == "height" || ast.member.name == "y"))
+                            {
+                                node.kind      = CompiledExprKind::eTexHeight;
+                                node.type      = ExprValueType::eUInt;
+                                node.slotIndex = allocIdx;
+                                compiledIdx    = PushCompiledExpr(node, outType);
+                            }
+                            else if (!alloc.isTexture && ast.member.name == "size")
+                            {
+                                node.kind      = CompiledExprKind::eBufSize;
+                                node.type      = ExprValueType::eUInt;
+                                node.slotIndex = allocIdx;
+                                compiledIdx    = PushCompiledExpr(node, outType);
+                            }
+                            else
+                            {
+                                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5043", ast.member.span,
+                                                 "Unsupported property '." + ast.member.name + "' on "
+                                                     + (alloc.isTexture ? "texture '" : "buffer '") + ast.ident.name + "'",
+                                                 contextPath, ast.ident.name);
+                            }
                         }
                     }
                 }
@@ -653,7 +1124,7 @@ private:
     {
         const std::span<const std::variant<bool, uint32_t, float, NameID>> settingSpan(m_defaultSettings.data(),
                                                                                        m_defaultSettings.size());
-        EvalContext ctx{*m_desc, settingSpan, nullptr, &m_staticTexW, &m_staticTexH, &m_staticBufSize, false};
+        EvalContext ctx{*m_desc, settingSpan, nullptr, &m_staticTexW, &m_staticTexH, &m_staticBufSize, nullptr, false};
         std::string err;
         const bool  ok = EvalExprNode(ctx, exprIdx, outVal, outIsDyn, err);
         if (!ok)
@@ -768,21 +1239,25 @@ private:
             CompileTransientResource(tr);
         }
 
+        for (const AstHistoryResDecl& hist : m_feat.historyResources)
+        {
+            CompileHistoryResource(hist);
+        }
+
         for (const AstVersionDecl& ver : m_feat.versions)
         {
-            if (ver.previous.qualifier != AstResourceQualifier::eNone)
-            {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5003", ver.previous.qualifierSpan,
-                                 "History qualifiers '.prev'/'.next' are not implemented until M6", m_feat.name.name,
-                                 ver.name.name);
-                continue;
-            }
-            const size_t prevIdx = FindVersionByName(ver.previous.name.name);
+            const size_t prevIdx =
+                ResolveResourceRefVersion(ver.previous, m_feat.name.name, ver.name.name, "Version '" + ver.name.name + "'");
             if (prevIdx == kInvalidAstIndex)
             {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5015", ver.previous.span,
-                                 "Version '" + ver.name.name + "' references undeclared resource '" + ver.previous.name.name
-                                     + "'",
+                continue;
+            }
+            const CompiledResource& prevAlloc = m_desc->resources[m_desc->versions[prevIdx].allocIndex];
+            if (prevAlloc.origin == ResourceOrigin::eHistoryPrev)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5065", ver.previous.span,
+                                 "Cannot create a write version of read-only history input '"
+                                     + std::string(prevAlloc.name.CStr()) + "'; write to '.next' instead",
                                  m_feat.name.name, ver.name.name);
             }
             else if (m_desc->versions[prevIdx].nextVersionIndex != kInvalidAstIndex)
@@ -850,8 +1325,8 @@ private:
             }
             else if (tr.format.isResourceFormat)
             {
-                const size_t srcVer = FindVersionByName(tr.format.resourceRef.name.name);
-                if (srcVer == kInvalidAstIndex || !m_desc->resources[m_desc->versions[srcVer].allocIndex].isTexture)
+                const size_t srcAlloc = ResolveFormatSourceAlloc(tr.format);
+                if (srcAlloc == kInvalidAstIndex || !m_desc->resources[srcAlloc].isTexture)
                 {
                     m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5014", tr.format.span,
                                      "Format reference '" + tr.format.resourceRef.name.name
@@ -862,7 +1337,7 @@ private:
                 else
                 {
                     res.formatFromResource = true;
-                    res.formatSourceAlloc  = m_desc->versions[srcVer].allocIndex;
+                    res.formatSourceAlloc  = srcAlloc;
                 }
             }
             else if (!ParseDataFormatName(tr.format.formatName.name, res.format))
@@ -995,6 +1470,183 @@ private:
                         m_staticBufKnown[allocIdx] = true;
                         m_staticBufSize[allocIdx]  = es.uintVal;
                     }
+                }
+            }
+        }
+    }
+
+    void CompileHistoryResource(const AstHistoryResDecl& hist)
+    {
+        CompiledResource baseRes;
+        baseRes.isTexture = true;
+
+        bool valid        = true;
+        if (!hist.hasUsage || hist.usages.empty())
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5014", hist.span,
+                             "History texture '" + hist.name.name + "' must declare at least one usage flag", m_feat.name.name,
+                             hist.name.name);
+            valid = false;
+        }
+        else
+        {
+            for (const AstIdentifier& u : hist.usages)
+            {
+                RHITextureUsageFlagBits flag{};
+                if (!ParseTextureUsageFlag(u.name, flag))
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5014", u.span, "Unknown texture usage flag '" + u.name + "'",
+                                     m_feat.name.name, hist.name.name);
+                    valid = false;
+                }
+                else
+                {
+                    baseRes.texUsage.SetFlag(flag);
+                }
+            }
+        }
+
+        if (!hist.hasFormat)
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5014", hist.span,
+                             "History texture '" + hist.name.name + "' must declare 'format'", m_feat.name.name,
+                             hist.name.name);
+            valid = false;
+        }
+        else if (hist.format.isResourceFormat)
+        {
+            const size_t srcAlloc = ResolveFormatSourceAlloc(hist.format);
+            if (srcAlloc == kInvalidAstIndex || !m_desc->resources[srcAlloc].isTexture)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5014", hist.format.span,
+                                 "Format reference '" + hist.format.resourceRef.name.name
+                                     + ".format' must name a declared texture resource",
+                                 m_feat.name.name, hist.name.name);
+                valid = false;
+            }
+            else
+            {
+                baseRes.formatFromResource = true;
+                baseRes.formatSourceAlloc  = srcAlloc;
+            }
+        }
+        else if (!ParseDataFormatName(hist.format.formatName.name, baseRes.format))
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5014", hist.format.formatName.span,
+                             "Unknown texture format '" + hist.format.formatName.name + "'", m_feat.name.name, hist.name.name);
+            valid = false;
+        }
+        else if (!IsSupportedV1ColorFormat(baseRes.format))
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5014", hist.format.formatName.span,
+                             "History texture format '" + hist.format.formatName.name
+                                 + "' is unsupported in v1 (requires single-plane uncompressed color format)",
+                             m_feat.name.name, hist.name.name);
+            valid = false;
+        }
+
+        if (!hist.hasExtent)
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5014", hist.span,
+                             "History texture '" + hist.name.name + "' must declare 'extent'", m_feat.name.name,
+                             hist.name.name);
+            valid = false;
+        }
+        else
+        {
+            ExprValueType xType = ExprValueType::eInvalid;
+            ExprValueType yType = ExprValueType::eInvalid;
+            baseRes.extentXExpr = CompileAstExpr(hist.extentX, m_feat.name.name, xType);
+            baseRes.extentYExpr = CompileAstExpr(hist.extentY, m_feat.name.name, yType);
+            if (baseRes.extentXExpr == kInvalidAstIndex || baseRes.extentYExpr == kInvalidAstIndex
+                || xType != ExprValueType::eUInt || yType != ExprValueType::eUInt)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5044", hist.span,
+                                 "History texture extent components must be uint32 expressions", m_feat.name.name,
+                                 hist.name.name);
+                valid = false;
+            }
+        }
+
+        size_t invalidInputSlot = kInvalidAstIndex;
+        if (hist.hasInvalid)
+        {
+            if (hist.invalidSource.hasSecond)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5062", hist.invalidSource.span,
+                                 "History 'invalid' flag must reference a single bool feature input", m_feat.name.name,
+                                 hist.name.name);
+                valid = false;
+            }
+            else
+            {
+                invalidInputSlot = FindInputSlot(hist.invalidSource.first.name);
+                if (invalidInputSlot == kInvalidAstIndex || m_desc->inputs[invalidInputSlot].kind != InputSlotKind::eBool)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5062", hist.invalidSource.span,
+                                     "History 'invalid' flag '" + hist.invalidSource.first.name
+                                         + "' must reference a 'bool' feature input",
+                                     m_feat.name.name, hist.name.name);
+                    valid = false;
+                }
+            }
+        }
+
+        if (valid)
+        {
+            const size_t histIdx     = m_desc->histories.size();
+            const size_t prevAlloc   = m_desc->resources.size();
+            const size_t prevVer     = m_desc->versions.size();
+
+            CompiledResource prevRes = baseRes;
+            prevRes.name             = NameID(hist.name.name + ".prev");
+            prevRes.origin           = ResourceOrigin::eHistoryPrev;
+            prevRes.historyIndex     = histIdx;
+            prevRes.initialDefined   = true;
+            RegisterBaseAllocation(prevRes);
+
+            const size_t     nextAlloc = m_desc->resources.size();
+            const size_t     nextVer   = m_desc->versions.size();
+            CompiledResource nextRes   = baseRes;
+            nextRes.name               = NameID(hist.name.name + ".next");
+            nextRes.origin             = ResourceOrigin::eHistoryNext;
+            nextRes.historyIndex       = histIdx;
+            nextRes.initialDefined     = false;
+            RegisterBaseAllocation(nextRes);
+
+            CompiledHistoryResource ch;
+            ch.name                 = NameID(hist.name.name);
+            ch.prevAllocIndex       = prevAlloc;
+            ch.nextAllocIndex       = nextAlloc;
+            ch.prevBaseVersionIndex = prevVer;
+            ch.nextBaseVersionIndex = nextVer;
+            ch.invalidInputSlot     = invalidInputSlot;
+            m_desc->histories.push_back(ch);
+
+            const DeviceLimits limits = m_host.deviceLimits.has_value() ? *m_host.deviceLimits : DeviceLimits{};
+            EvalValue          ex;
+            EvalValue          ey;
+            bool               dx = false;
+            bool               dy = false;
+            if (EvaluateStaticExpr(baseRes.extentXExpr, hist.span, m_feat.name.name, ex, dx)
+                && EvaluateStaticExpr(baseRes.extentYExpr, hist.span, m_feat.name.name, ey, dy) && !dx && !dy)
+            {
+                if (ex.uintVal == 0u || ey.uintVal == 0u || ex.uintVal > limits.maxTextureDimension2D
+                    || ey.uintVal > limits.maxTextureDimension2D)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5046", hist.span,
+                                     "History texture '" + hist.name.name + "' extent (" + std::to_string(ex.uintVal) + ", "
+                                         + std::to_string(ey.uintVal) + ") is invalid or exceeds device limits",
+                                     m_feat.name.name, hist.name.name);
+                }
+                else
+                {
+                    m_staticTexKnown[prevAlloc] = true;
+                    m_staticTexW[prevAlloc]     = static_cast<uint32_t>(ex.uintVal);
+                    m_staticTexH[prevAlloc]     = static_cast<uint32_t>(ey.uintVal);
+                    m_staticTexKnown[nextAlloc] = true;
+                    m_staticTexW[nextAlloc]     = static_cast<uint32_t>(ex.uintVal);
+                    m_staticTexH[nextAlloc]     = static_cast<uint32_t>(ey.uintVal);
                 }
             }
         }
@@ -1297,219 +1949,226 @@ private:
                                     HeapVector<bool>&             boundAllocWritable,
                                     HeapVector<std::string>&      outDeferred)
     {
-        if (bind.resourceRef.qualifier != AstResourceQualifier::eNone)
+        if (bind.valueKind == AstBindValueKind::eCombinedSamplerTexture)
         {
-            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5003", bind.resourceRef.qualifierSpan,
-                             "History qualifiers '.prev'/'.next' are not implemented until M6", passPath, bind.glslName.value);
-        }
-        else
-        {
-            if (bind.valueKind == AstBindValueKind::eCombinedSamplerTexture)
+            cb.samplerName = NameID(bind.samplerName.value);
+            cb.hasSampler  = true;
+            if (bind.samplerName.value.empty())
             {
-                cb.samplerName = NameID(bind.samplerName.value);
-                cb.hasSampler  = true;
-                if (bind.samplerName.value.empty())
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5033", bind.samplerName.span,
+                                 "Empty host sampler name in sampled_texture binding '" + bind.glslName.value + "'", passPath,
+                                 bind.glslName.value);
+            }
+            else if (!m_host.HasSampler(bind.samplerName.value))
+            {
+                if (m_host.requireProgramContracts || !m_host.samplers.empty())
                 {
                     m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5033", bind.samplerName.span,
-                                     "Empty host sampler name in sampled_texture binding '" + bind.glslName.value + "'",
-                                     passPath, bind.glslName.value);
+                                     "Unknown or missing host sampler '" + bind.samplerName.value + "'", passPath,
+                                     bind.glslName.value);
                 }
-                else if (!m_host.HasSampler(bind.samplerName.value))
+                else
                 {
-                    if (m_host.requireProgramContracts || !m_host.samplers.empty())
-                    {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5033", bind.samplerName.span,
-                                         "Unknown or missing host sampler '" + bind.samplerName.value + "'", passPath,
-                                         bind.glslName.value);
-                    }
-                    else
-                    {
-                        AddUniqueString(outDeferred,
-                                        "Host sampler '" + bind.samplerName.value + "' deferred to device binding");
-                    }
+                    AddUniqueString(outDeferred, "Host sampler '" + bind.samplerName.value + "' deferred to device binding");
                 }
             }
-            else if (bind.kind == ProgramBindingKind::eSampledTexture)
+        }
+        else if (bind.kind == ProgramBindingKind::eSampledTexture)
+        {
+            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
+                             "Binding '" + bind.glslName.value
+                                 + "' requires a combined sampler and texture '(samplerName, texture)'; missing sampler",
+                             passPath, bind.glslName.value);
+        }
+
+        const size_t verIdx =
+            ResolveResourceRefVersion(bind.resourceRef, passPath, bind.glslName.value, "Binding '" + bind.glslName.value + "'");
+        if (verIdx != kInvalidAstIndex)
+        {
+            cb.versionIndex               = verIdx;
+            CompiledVersion&        ver   = m_desc->versions[verIdx];
+            const CompiledResource& alloc = m_desc->resources[ver.allocIndex];
+
+            const bool expectsTexture =
+                (bind.kind == ProgramBindingKind::eStorageImage || bind.kind == ProgramBindingKind::eSampledTexture);
+            if (alloc.isTexture != expectsTexture)
             {
                 m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
-                                 "Binding '" + bind.glslName.value
-                                     + "' requires a combined sampler and texture '(samplerName, texture)'; missing sampler",
+                                 "Binding '" + bind.glslName.value + "' expects a " + (expectsTexture ? "texture" : "buffer")
+                                     + ", but '" + bind.resourceRef.name.name + "' is a "
+                                     + (alloc.isTexture ? "texture" : "buffer"),
                                  passPath, bind.glslName.value);
             }
 
-            const size_t verIdx = FindVersionByName(bind.resourceRef.name.name);
-            if (verIdx == kInvalidAstIndex)
+            if (alloc.origin == ResourceOrigin::eTransient || alloc.origin == ResourceOrigin::eHistoryPrev
+                || alloc.origin == ResourceOrigin::eHistoryNext)
             {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5015", bind.resourceRef.span,
-                                 "Binding '" + bind.glslName.value + "' references undeclared resource '"
-                                     + bind.resourceRef.name.name + "'",
-                                 passPath, bind.glslName.value);
-            }
-            else
-            {
-                cb.versionIndex               = verIdx;
-                CompiledVersion&        ver   = m_desc->versions[verIdx];
-                const CompiledResource& alloc = m_desc->resources[ver.allocIndex];
-
-                const bool expectsTexture =
-                    (bind.kind == ProgramBindingKind::eStorageImage || bind.kind == ProgramBindingKind::eSampledTexture);
-                if (alloc.isTexture != expectsTexture)
+                if (bind.kind == ProgramBindingKind::eStorageBuffer
+                    && !alloc.bufUsage.HasFlag(RHIBufferUsageFlagBits::eStorageBuffer))
                 {
                     m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
-                                     "Binding '" + bind.glslName.value + "' expects a "
-                                         + (expectsTexture ? "texture" : "buffer") + ", but '" + bind.resourceRef.name.name
-                                         + "' is a " + (alloc.isTexture ? "texture" : "buffer"),
+                                     "Transient buffer '" + std::string(alloc.name.CStr()) + "' lacks StorageBuffer usage",
                                      passPath, bind.glslName.value);
                 }
-
-                if (alloc.origin == ResourceOrigin::eTransient)
+                else if (bind.kind == ProgramBindingKind::eUniformBuffer
+                         && !alloc.bufUsage.HasFlag(RHIBufferUsageFlagBits::eUniformBuffer))
                 {
-                    if (bind.kind == ProgramBindingKind::eStorageBuffer
-                        && !alloc.bufUsage.HasFlag(RHIBufferUsageFlagBits::eStorageBuffer))
-                    {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
-                                         "Transient buffer '" + std::string(alloc.name.CStr()) + "' lacks StorageBuffer usage",
-                                         passPath, bind.glslName.value);
-                    }
-                    else if (bind.kind == ProgramBindingKind::eUniformBuffer
-                             && !alloc.bufUsage.HasFlag(RHIBufferUsageFlagBits::eUniformBuffer))
-                    {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
-                                         "Transient buffer '" + std::string(alloc.name.CStr()) + "' lacks UniformBuffer usage",
-                                         passPath, bind.glslName.value);
-                    }
-                    else if (bind.kind == ProgramBindingKind::eStorageImage
-                             && !alloc.texUsage.HasFlag(RHITextureUsageFlagBits::eStorage))
-                    {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
-                                         "Transient texture '" + std::string(alloc.name.CStr()) + "' lacks Storage usage",
-                                         passPath, bind.glslName.value);
-                    }
-                    else if (bind.kind == ProgramBindingKind::eSampledTexture
-                             && !alloc.texUsage.HasFlag(RHITextureUsageFlagBits::eSampled))
-                    {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
-                                         "Transient texture '" + std::string(alloc.name.CStr()) + "' lacks Sampled usage",
-                                         passPath, bind.glslName.value);
-                    }
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
+                                     "Transient buffer '" + std::string(alloc.name.CStr()) + "' lacks UniformBuffer usage",
+                                     passPath, bind.glslName.value);
                 }
-
-                // Storage image format compatibility check when statically known.
-                if (bind.kind == ProgramBindingKind::eStorageImage && cb.requiredImageFormat != DataFormat::eUndefined)
+                else if (bind.kind == ProgramBindingKind::eStorageImage
+                         && !alloc.texUsage.HasFlag(RHITextureUsageFlagBits::eStorage))
                 {
-                    const DataFormat staticFmt = ResolveStaticTextureFormat(ver.allocIndex);
-                    if (staticFmt != DataFormat::eUndefined && staticFmt != cb.requiredImageFormat)
-                    {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
-                                         "Storage image '" + bind.resourceRef.name.name
-                                             + "' format disagrees with shader storage image format contract",
-                                         passPath, bind.glslName.value);
-                    }
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
+                                     "Texture '" + std::string(alloc.name.CStr()) + "' lacks Storage usage", passPath,
+                                     bind.glslName.value);
                 }
-
-                if (!cb.accessKnownOffline
-                    && (bind.kind == ProgramBindingKind::eStorageBuffer || bind.kind == ProgramBindingKind::eStorageImage))
+                else if (bind.kind == ProgramBindingKind::eSampledTexture
+                         && !alloc.texUsage.HasFlag(RHITextureUsageFlagBits::eSampled))
                 {
-                    if (bind.fullWrite || (ver.versionNumber > 0u && ver.producerPassIndex == kInvalidAstIndex))
-                    {
-                        cb.writable = true;
-                    }
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
+                                     "Texture '" + std::string(alloc.name.CStr()) + "' lacks Sampled usage", passPath,
+                                     bind.glslName.value);
                 }
+            }
 
-                if (contractBind != nullptr)
+            // Storage image format compatibility check when statically known.
+            if (bind.kind == ProgramBindingKind::eStorageImage && cb.requiredImageFormat != DataFormat::eUndefined)
+            {
+                const DataFormat staticFmt = ResolveStaticTextureFormat(ver.allocIndex);
+                if (staticFmt != DataFormat::eUndefined && staticFmt != cb.requiredImageFormat)
                 {
-                    if (!BindingKindMatchesContract(bind.kind, cb.hasSampler, *contractBind, ExprValueType::eInvalid, 0u))
-                    {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.kindSpan,
-                                         "Binding '" + bind.glslName.value + "' kind disagrees with shader program contract",
-                                         passPath, bind.glslName.value);
-                    }
-                    if ((bind.kind == ProgramBindingKind::eStorageBuffer || bind.kind == ProgramBindingKind::eStorageImage)
-                        && !contractBind->readable && !contractBind->writable)
-                    {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.kindSpan,
-                                         "Storage binding '" + bind.glslName.value + "' has neither read nor write access",
-                                         passPath, bind.glslName.value);
-                    }
-                    if (bind.fullWrite && !contractBind->writable)
-                    {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5031", bind.fullWriteSpan,
-                                         "'full_write' cannot be used on read-only binding '" + bind.glslName.value + "'",
-                                         passPath, bind.glslName.value);
-                    }
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.resourceRef.span,
+                                     "Storage image '" + bind.resourceRef.name.name
+                                         + "' format disagrees with shader storage image format contract",
+                                     passPath, bind.glslName.value);
                 }
-                else if (bind.fullWrite && bind.kind != ProgramBindingKind::eStorageBuffer
-                         && bind.kind != ProgramBindingKind::eStorageImage)
+            }
+
+            if (!cb.accessKnownOffline
+                && (bind.kind == ProgramBindingKind::eStorageBuffer || bind.kind == ProgramBindingKind::eStorageImage))
+            {
+                if (bind.fullWrite || (ver.versionNumber > 0u && ver.producerPassIndex == kInvalidAstIndex))
+                {
+                    cb.writable = true;
+                }
+            }
+
+            if (contractBind != nullptr)
+            {
+                if (!BindingKindMatchesContract(bind.kind, cb.hasSampler, *contractBind, ExprValueType::eInvalid, 0u))
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.kindSpan,
+                                     "Binding '" + bind.glslName.value + "' kind disagrees with shader program contract",
+                                     passPath, bind.glslName.value);
+                }
+                if ((bind.kind == ProgramBindingKind::eStorageBuffer || bind.kind == ProgramBindingKind::eStorageImage)
+                    && !contractBind->readable && !contractBind->writable)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", bind.kindSpan,
+                                     "Storage binding '" + bind.glslName.value + "' has neither read nor write access",
+                                     passPath, bind.glslName.value);
+                }
+                if (bind.fullWrite && !contractBind->writable)
                 {
                     m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5031", bind.fullWriteSpan,
-                                     "'full_write' is only valid on writable storage bindings", passPath, bind.glslName.value);
+                                     "'full_write' cannot be used on read-only binding '" + bind.glslName.value + "'", passPath,
+                                     bind.glslName.value);
                 }
+            }
+            else if (bind.fullWrite && bind.kind != ProgramBindingKind::eStorageBuffer
+                     && bind.kind != ProgramBindingKind::eStorageImage)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5031", bind.fullWriteSpan,
+                                 "'full_write' is only valid on writable storage bindings", passPath, bind.glslName.value);
+            }
 
-                for (size_t a = 0u; a < boundAllocs.size(); ++a)
+            for (size_t a = 0u; a < boundAllocs.size(); ++a)
+            {
+                if (boundAllocs[a] == ver.allocIndex && (boundAllocWritable[a] || cb.writable))
                 {
-                    if (boundAllocs[a] == ver.allocIndex && (boundAllocWritable[a] || cb.writable))
-                    {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5029", bind.resourceRef.span,
-                                         "Incompatible alias: pass '" + astPass.name.name
-                                             + "' binds the same allocation multiple times with a write",
-                                         passPath, bind.glslName.value);
-                        break;
-                    }
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5029", bind.resourceRef.span,
+                                     "Incompatible alias: pass '" + astPass.name.name
+                                         + "' binds the same allocation multiple times with a write",
+                                     passPath, bind.glslName.value);
+                    break;
                 }
-                boundAllocs.push_back(ver.allocIndex);
-                boundAllocWritable.push_back(cb.writable);
+            }
+            boundAllocs.push_back(ver.allocIndex);
+            boundAllocWritable.push_back(cb.writable);
 
-                if (cb.writable)
+            if (cb.writable)
+            {
+                if (alloc.origin == ResourceOrigin::eHistoryPrev)
                 {
-                    if (ver.versionNumber == 0u)
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5065", bind.resourceRef.span,
+                                     "Read-only history input '" + std::string(alloc.name.CStr())
+                                         + "' cannot be bound to writable binding '" + bind.glslName.value + "'",
+                                     passPath, bind.glslName.value);
+                }
+                else if (ver.versionNumber == 0u)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5021", bind.resourceRef.span,
+                                     "Writable binding '" + bind.glslName.value
+                                         + "' must target an explicit 'version', not base resource '"
+                                         + bind.resourceRef.name.name + "'",
+                                     passPath, bind.glslName.value);
+                }
+                else if (ver.producerPassIndex != kInvalidAstIndex)
+                {
+                    m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5023", bind.resourceRef.span,
+                                     "Resource version '" + bind.resourceRef.name.name
+                                         + "' already has a producing pass; each version may be written only once",
+                                     passPath, bind.glslName.value);
+                }
+                else
+                {
+                    const bool prevDefined = m_desc->versions[ver.prevVersionIndex].guaranteedDefined;
+                    if (contractBind != nullptr && contractBind->readable && !prevDefined)
                     {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5021", bind.resourceRef.span,
-                                         "Writable binding '" + bind.glslName.value
-                                             + "' must target an explicit 'version', not base resource '"
+                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5025", bind.resourceRef.span,
+                                         "Read-write binding '" + bind.glslName.value + "' reads undefined prior contents of '"
                                              + bind.resourceRef.name.name + "'",
                                          passPath, bind.glslName.value);
                     }
-                    else if (ver.producerPassIndex != kInvalidAstIndex)
+                    else if (!cb.fullWrite && !prevDefined)
                     {
-                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5023", bind.resourceRef.span,
-                                         "Resource version '" + bind.resourceRef.name.name
-                                             + "' already has a producing pass; each version may be written only once",
+                        m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5026", bind.resourceRef.span,
+                                         "Writable binding '" + bind.glslName.value + "' on undefined resource '"
+                                             + bind.resourceRef.name.name
+                                             + "' without 'full_write' leaves contents partially undefined",
                                          passPath, bind.glslName.value);
                     }
-                    else
+                    ver.producerPassIndex = passIdx;
+                    ver.guaranteedDefined = true;
+                    if (alloc.origin == ResourceOrigin::eHostImport || alloc.origin == ResourceOrigin::eHistoryNext)
                     {
-                        const bool prevDefined = m_desc->versions[ver.prevVersionIndex].guaranteedDefined;
-                        if (contractBind != nullptr && contractBind->readable && !prevDefined)
-                        {
-                            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5025", bind.resourceRef.span,
-                                             "Read-write binding '" + bind.glslName.value
-                                                 + "' reads undefined prior contents of '" + bind.resourceRef.name.name + "'",
-                                             passPath, bind.glslName.value);
-                        }
-                        else if (!cb.fullWrite && !prevDefined)
-                        {
-                            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5026", bind.resourceRef.span,
-                                             "Writable binding '" + bind.glslName.value + "' on undefined resource '"
-                                                 + bind.resourceRef.name.name
-                                                 + "' without 'full_write' leaves contents partially undefined",
-                                             passPath, bind.glslName.value);
-                        }
-                        ver.producerPassIndex = passIdx;
-                        ver.guaranteedDefined = true;
                         if (alloc.origin == ResourceOrigin::eHostImport)
                         {
                             m_writesImportedResource = true;
-                            if (astPass.allowCulling)
-                            {
-                                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5028", astPass.allowCullingSpan,
-                                                 "Pass '" + astPass.name.name + "' writes imported resource '"
-                                                     + std::string(alloc.name.CStr()) + "' and cannot declare 'allow_culling'",
-                                                 passPath);
-                            }
+                        }
+                        else
+                        {
+                            m_writesPersistentHistory = true;
+                        }
+                        if (astPass.allowCulling)
+                        {
+                            m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5028", astPass.allowCullingSpan,
+                                             "Pass '" + astPass.name.name + "' writes persistent/imported resource '"
+                                                 + std::string(alloc.name.CStr()) + "' and cannot declare 'allow_culling'",
+                                             passPath);
                         }
                     }
                 }
-                else if (!ver.guaranteedDefined)
+            }
+            else
+            {
+                if (alloc.origin == ResourceOrigin::eHistoryPrev && alloc.historyIndex < m_desc->histories.size())
+                {
+                    m_desc->histories[alloc.historyIndex].readsPrev = true;
+                }
+                if (!ver.guaranteedDefined)
                 {
                     m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5025", bind.resourceRef.span,
                                      "Undeclared/unwritten read of resource '" + bind.resourceRef.name.name + "' in binding '"
@@ -1785,18 +2444,10 @@ private:
 
         for (const AstCopyBufferStmt& copy : astPass.copyBuffers)
         {
-            if (copy.src.qualifier != AstResourceQualifier::eNone || copy.dst.qualifier != AstResourceQualifier::eNone)
-            {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5003", copy.span,
-                                 "History qualifiers '.prev'/'.next' are not implemented until M6", passPath);
-                continue;
-            }
-            const size_t srcVerIdx = FindVersionByName(copy.src.name.name);
-            const size_t dstVerIdx = FindVersionByName(copy.dst.name.name);
+            const size_t srcVerIdx = ResolveResourceRefVersion(copy.src, passPath, {}, "copy_buffer source");
+            const size_t dstVerIdx = ResolveResourceRefVersion(copy.dst, passPath, {}, "copy_buffer destination");
             if (srcVerIdx == kInvalidAstIndex || dstVerIdx == kInvalidAstIndex)
             {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5015", copy.span,
-                                 "copy_buffer references undeclared buffer resource", passPath);
                 continue;
             }
             const CompiledVersion&  srcVer   = m_desc->versions[srcVerIdx];
@@ -1947,18 +2598,10 @@ private:
 
         for (const AstCopyTextureStmt& copy : astPass.copyTextures)
         {
-            if (copy.src.qualifier != AstResourceQualifier::eNone || copy.dst.qualifier != AstResourceQualifier::eNone)
-            {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5003", copy.span,
-                                 "History qualifiers '.prev'/'.next' are not implemented until M6", passPath);
-                continue;
-            }
-            const size_t srcVerIdx = FindVersionByName(copy.src.name.name);
-            const size_t dstVerIdx = FindVersionByName(copy.dst.name.name);
+            const size_t srcVerIdx = ResolveResourceRefVersion(copy.src, passPath, {}, "copy_texture source");
+            const size_t dstVerIdx = ResolveResourceRefVersion(copy.dst, passPath, {}, "copy_texture destination");
             if (srcVerIdx == kInvalidAstIndex || dstVerIdx == kInvalidAstIndex)
             {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5015", copy.span,
-                                 "copy_texture references undeclared texture resource", passPath);
                 continue;
             }
             const CompiledVersion&  srcVer   = m_desc->versions[srcVerIdx];
@@ -1970,6 +2613,14 @@ private:
             {
                 m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", copy.span,
                                  "copy_texture requires texture source and destination resources", passPath);
+                continue;
+            }
+            if (dstAlloc.origin == ResourceOrigin::eHistoryPrev)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5065", copy.dst.span,
+                                 "copy_texture cannot write to read-only history input '" + std::string(dstAlloc.name.CStr())
+                                     + "'",
+                                 passPath);
                 continue;
             }
             if (srcVer.allocIndex == dstVer.allocIndex)
@@ -1997,19 +2648,19 @@ private:
                                  "Texture version '" + copy.dst.name.name + "' already has a producing pass", passPath);
                 continue;
             }
-            if (srcAlloc.origin == ResourceOrigin::eTransient
+            if ((srcAlloc.origin == ResourceOrigin::eTransient || srcAlloc.origin == ResourceOrigin::eHistoryPrev
+                 || srcAlloc.origin == ResourceOrigin::eHistoryNext)
                 && !srcAlloc.texUsage.HasFlag(RHITextureUsageFlagBits::eTransferSrc))
             {
                 m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", copy.src.span,
-                                 "Transient source texture '" + std::string(srcAlloc.name.CStr()) + "' lacks TransferSrc usage",
+                                 "Source texture '" + std::string(srcAlloc.name.CStr()) + "' lacks TransferSrc usage",
                                  passPath);
             }
-            if (dstAlloc.origin == ResourceOrigin::eTransient
+            if ((dstAlloc.origin == ResourceOrigin::eTransient || dstAlloc.origin == ResourceOrigin::eHistoryNext)
                 && !dstAlloc.texUsage.HasFlag(RHITextureUsageFlagBits::eTransferDst))
             {
                 m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", copy.dst.span,
-                                 "Transient destination texture '" + std::string(dstAlloc.name.CStr())
-                                     + "' lacks TransferDst usage",
+                                 "Destination texture '" + std::string(dstAlloc.name.CStr()) + "' lacks TransferDst usage",
                                  passPath);
             }
             const DataFormat srcFmt = ResolveStaticTextureFormat(srcVer.allocIndex);
@@ -2028,15 +2679,26 @@ private:
                                  passPath);
             }
 
+            if (srcAlloc.origin == ResourceOrigin::eHistoryPrev && srcAlloc.historyIndex < m_desc->histories.size())
+            {
+                m_desc->histories[srcAlloc.historyIndex].readsPrev = true;
+            }
             dstVer.producerPassIndex = passIdx;
             dstVer.guaranteedDefined = true;
-            if (dstAlloc.origin == ResourceOrigin::eHostImport)
+            if (dstAlloc.origin == ResourceOrigin::eHostImport || dstAlloc.origin == ResourceOrigin::eHistoryNext)
             {
-                m_writesImportedResource = true;
+                if (dstAlloc.origin == ResourceOrigin::eHostImport)
+                {
+                    m_writesImportedResource = true;
+                }
+                else
+                {
+                    m_writesPersistentHistory = true;
+                }
                 if (astPass.allowCulling)
                 {
                     m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5028", astPass.allowCullingSpan,
-                                     "Transfer pass '" + astPass.name.name + "' writes imported texture '"
+                                     "Transfer pass '" + astPass.name.name + "' writes persistent/imported texture '"
                                          + std::string(dstAlloc.name.CStr()) + "' and cannot declare 'allow_culling'",
                                      passPath);
                 }
@@ -2215,13 +2877,6 @@ private:
 
         for (const AstColorAttachStmt& att : astPass.colorAttachments)
         {
-            if (att.target.qualifier != AstResourceQualifier::eNone)
-            {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5003", att.target.qualifierSpan,
-                                 "History qualifiers '.prev'/'.next' are not implemented until M6", passPath,
-                                 att.target.name.name);
-                continue;
-            }
             if (att.slot >= maxSlots)
             {
                 m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5054", att.slotSpan,
@@ -2276,17 +2931,22 @@ private:
                                  passPath, att.target.name.name);
             }
 
-            const size_t verIdx = FindVersionByName(att.target.name.name);
+            const size_t verIdx = ResolveResourceRefVersion(att.target, passPath, att.target.name.name, "color_attachment");
             if (verIdx == kInvalidAstIndex)
             {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5015", att.target.span,
-                                 "color_attachment references undeclared resource '" + att.target.name.name + "'", passPath,
-                                 att.target.name.name);
                 continue;
             }
 
             CompiledVersion&        ver   = m_desc->versions[verIdx];
             const CompiledResource& alloc = m_desc->resources[ver.allocIndex];
+            if (alloc.origin == ResourceOrigin::eHistoryPrev)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5065", att.target.span,
+                                 "color_attachment cannot target read-only history input '" + std::string(alloc.name.CStr())
+                                     + "'",
+                                 passPath, att.target.name.name);
+                continue;
+            }
             if (!alloc.isTexture)
             {
                 m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", att.target.span,
@@ -2324,12 +2984,12 @@ private:
             boundAllocs.push_back(ver.allocIndex);
             boundAllocWritable.push_back(true);
 
-            if (alloc.origin == ResourceOrigin::eTransient
+            if ((alloc.origin == ResourceOrigin::eTransient || alloc.origin == ResourceOrigin::eHistoryNext)
                 && !alloc.texUsage.HasFlag(RHITextureUsageFlagBits::eColorAttachment))
             {
                 m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", att.target.span,
-                                 "Transient texture '" + std::string(alloc.name.CStr()) + "' lacks ColorAttachment usage",
-                                 passPath, att.target.name.name);
+                                 "Texture '" + std::string(alloc.name.CStr()) + "' lacks ColorAttachment usage", passPath,
+                                 att.target.name.name);
             }
 
             const DataFormat staticFmt = ResolveStaticTextureFormat(ver.allocIndex);
@@ -2445,13 +3105,20 @@ private:
                 ver.producerPassIndex = passIdx;
                 ver.guaranteedDefined = (storeOp == RHIRenderTargetStoreOp::eStore);
 
-                if (alloc.origin == ResourceOrigin::eHostImport)
+                if (alloc.origin == ResourceOrigin::eHostImport || alloc.origin == ResourceOrigin::eHistoryNext)
                 {
-                    m_writesImportedResource = true;
+                    if (alloc.origin == ResourceOrigin::eHostImport)
+                    {
+                        m_writesImportedResource = true;
+                    }
+                    else
+                    {
+                        m_writesPersistentHistory = true;
+                    }
                     if (astPass.allowCulling)
                     {
                         m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5028", astPass.allowCullingSpan,
-                                         "Raster pass '" + astPass.name.name + "' writes imported texture '"
+                                         "Raster pass '" + astPass.name.name + "' writes persistent/imported texture '"
                                              + std::string(alloc.name.CStr()) + "' and cannot declare 'allow_culling'",
                                          passPath);
                     }
@@ -2527,12 +3194,49 @@ private:
 
     void CompileOutputsAndFinalChecks(CompiledAuthoredFeature& outCompiled)
     {
-        if (m_feat.allowCulling && m_writesImportedResource)
+        if (m_feat.allowCulling && (m_writesImportedResource || m_writesPersistentHistory || !m_desc->histories.empty()))
         {
             m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5028", m_feat.allowCullingSpan,
                              "Feature '" + m_feat.name.name
-                                 + "' writes imported host resources and cannot declare feature-level 'allow_culling'",
+                                 + "' writes imported host or persistent history resources and cannot declare feature-level "
+                                   "'allow_culling'",
                              m_feat.name.name);
+        }
+
+        for (size_t hIdx = 0u; hIdx < m_desc->histories.size(); ++hIdx)
+        {
+            CompiledHistoryResource& hist = m_desc->histories[hIdx];
+            const SourceSpan         histSpan =
+                (hIdx < m_feat.historyResources.size()) ? m_feat.historyResources[hIdx].span : m_feat.name.span;
+            size_t curVer = hist.nextBaseVersionIndex;
+            while (curVer != kInvalidAstIndex && m_desc->versions[curVer].nextVersionIndex != kInvalidAstIndex)
+            {
+                curVer = m_desc->versions[curVer].nextVersionIndex;
+            }
+            if (curVer == kInvalidAstIndex || m_desc->versions[curVer].versionNumber == 0u
+                || m_desc->versions[curVer].producerPassIndex == kInvalidAstIndex
+                || !m_desc->versions[curVer].guaranteedDefined)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5064", histSpan,
+                                 "History resource '" + std::string(hist.name.CStr())
+                                     + "' must write a defined explicit version of '" + std::string(hist.name.CStr())
+                                     + ".next'",
+                                 m_feat.name.name, hist.name.CStr());
+            }
+            else
+            {
+                hist.finalNextVersionIndex = curVer;
+            }
+
+            if (hist.readsPrev && !hist.usesValidityExpr)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5063", histSpan,
+                                 "Feature reads history '" + std::string(hist.name.CStr())
+                                     + ".prev' without an explicit invalid-history path referencing '"
+                                     + std::string(hist.name.CStr()) + ".valid' or '" + std::string(hist.name.CStr())
+                                     + ".invalid'",
+                                 m_feat.name.name, hist.name.CStr());
+            }
         }
 
         for (const AstVersionDecl& verDecl : m_feat.versions)
@@ -2548,25 +3252,15 @@ private:
 
         for (const AstPassOutput& outBind : m_feat.passOutputs)
         {
-            if (outBind.resourceRef.qualifier != AstResourceQualifier::eNone)
-            {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5003", outBind.resourceRef.qualifierSpan,
-                                 "History qualifiers '.prev'/'.next' are not implemented until M6", m_feat.name.name,
-                                 outBind.outputName.name);
-                continue;
-            }
             const size_t portIdx = FindOutputPortIndex(outBind.outputName.name);
-            const size_t verIdx  = FindVersionByName(outBind.resourceRef.name.name);
             if (portIdx == kInvalidAstIndex)
             {
                 continue;
             }
+            const size_t verIdx = ResolveResourceRefVersion(outBind.resourceRef, m_feat.name.name, outBind.outputName.name,
+                                                            "Output '" + outBind.outputName.name + "'");
             if (verIdx == kInvalidAstIndex)
             {
-                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5015", outBind.resourceRef.span,
-                                 "Output '" + outBind.outputName.name + "' references undeclared resource '"
-                                     + outBind.resourceRef.name.name + "'",
-                                 m_feat.name.name, outBind.outputName.name);
                 continue;
             }
 
@@ -2575,6 +3269,14 @@ private:
             const CompiledResource& alloc     = m_desc->resources[ver.allocIndex];
             const bool              portIsTex = (port.type == std::type_index(typeid(rc::RDGTexture)));
 
+            if (alloc.origin == ResourceOrigin::eHistoryPrev)
+            {
+                m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5065", outBind.resourceRef.span,
+                                 "Output '" + outBind.outputName.name + "' cannot directly publish read-only history input '"
+                                     + std::string(alloc.name.CStr()) + "'",
+                                 m_feat.name.name, outBind.outputName.name);
+                continue;
+            }
             if (alloc.isTexture != portIsTex)
             {
                 m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5034", outBind.resourceRef.span,
@@ -2600,10 +3302,11 @@ private:
                                      + "' exists",
                                  m_feat.name.name, outBind.outputName.name);
             }
-            if (alloc.origin == ResourceOrigin::eHostImport && ver.versionNumber == 0u)
+            if ((alloc.origin == ResourceOrigin::eHostImport || alloc.origin == ResourceOrigin::eHistoryNext)
+                && ver.versionNumber == 0u)
             {
                 m_sink.EmitError(DiagnosticPhase::eLower, "ZRL5024", outBind.resourceRef.span,
-                                 "Output '" + outBind.outputName.name + "' binds unwritten imported base resource '"
+                                 "Output '" + outBind.outputName.name + "' binds unwritten imported/history base resource '"
                                      + outBind.resourceRef.name.name + "' without an explicit write version",
                                  m_feat.name.name, outBind.outputName.name);
             }
@@ -2631,7 +3334,7 @@ private:
             AuthoredOutputProvenance prov;
             prov.portName     = outBind.outputName.name;
             prov.resourceName = alloc.name.CStr();
-            if (alloc.origin == ResourceOrigin::eHostImport)
+            if (alloc.origin == ResourceOrigin::eHostImport || alloc.origin == ResourceOrigin::eHistoryNext)
             {
                 prov.kind = OutputProvenanceKind::eImported;
             }
@@ -2661,6 +3364,7 @@ private:
     HeapVector<uint32_t>                                    m_staticTexW;
     HeapVector<uint32_t>                                    m_staticTexH;
     bool                                                    m_writesImportedResource{false};
+    bool                                                    m_writesPersistentHistory{false};
 };
 } // namespace
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ZenRenderLang/Diagnostics.h"
+#include "ZenRenderLang/HistoryStorage.h"
 #include "ZenRenderLang/HostContracts.h"
 #include "ZenRenderLang/SourceResolver.h"
 #include "ZenRenderLang/Version.h"

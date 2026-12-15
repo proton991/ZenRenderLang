@@ -220,6 +220,25 @@ bool EvalExprNodeDepth(const EvalContext& ctx,
                     ok             = true;
                 }
                 break;
+            case CompiledExprKind::eHistoryValid:
+            case CompiledExprKind::eHistoryInvalid:
+                if (!ctx.allowDynamic || ctx.historyValid == nullptr || node.slotIndex >= ctx.historyValid->size())
+                {
+                    outIsDynamic = true;
+                    ok           = !ctx.allowDynamic;
+                    if (ctx.allowDynamic)
+                    {
+                        outError = "History validity unavailable at evaluation time";
+                    }
+                }
+                else
+                {
+                    const bool valid = (*ctx.historyValid)[node.slotIndex];
+                    outVal.type      = ExprValueType::eBool;
+                    outVal.boolVal   = (node.kind == CompiledExprKind::eHistoryValid) ? valid : !valid;
+                    ok               = true;
+                }
+                break;
             case CompiledExprKind::eUnaryNeg:
             {
                 EvalValue operand;
@@ -1026,7 +1045,7 @@ bool ValidateResolvedSettings(const AuthoredFeatureDesc&                        
         HeapVector<bool>     staticTexKnown(desc.resources.size(), false);
         HeapVector<uint32_t> staticTexW(desc.resources.size(), 0u);
         HeapVector<uint32_t> staticTexH(desc.resources.size(), 0u);
-        EvalContext          ctx{desc, settings, nullptr, &staticTexW, &staticTexH, &staticBufSize, false};
+        EvalContext          ctx{desc, settings, nullptr, &staticTexW, &staticTexH, &staticBufSize, nullptr, false};
         std::string          err;
 
         for (size_t i = 0u; ok && i < desc.resources.size(); ++i)

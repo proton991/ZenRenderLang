@@ -197,6 +197,98 @@ ProgramContract MakeFullscreenCompositeContract(std::string_view name)
     prog.bindings.push_back(std::move(sampled));
     return prog;
 }
+
+ProgramContract MakeTemporalStepContract()
+{
+    ProgramContract prog;
+    prog.name           = "TemporalStep";
+    prog.stages         = RHIFlags<RHIShaderStageFlagBits>(RHIShaderStageFlagBits::eCompute);
+    prog.workgroupSize  = {8u, 8u, 1u};
+    prog.dispatchDomain = DispatchDomain::e2D;
+    prog.boundsChecked  = true;
+    prog.revision       = 1u;
+
+    ProgramBindingContract prevImg;
+    prevImg.name               = "PrevHistory";
+    prevImg.kind               = ProgramBindingKind::eStorageImage;
+    prevImg.readable           = true;
+    prevImg.writable           = false;
+    prevImg.storageImageFormat = DataFormat::eR8G8B8A8UNORM;
+    prog.bindings.push_back(std::move(prevImg));
+
+    ProgramBindingContract nextImg;
+    nextImg.name               = "NextHistory";
+    nextImg.kind               = ProgramBindingKind::eStorageImage;
+    nextImg.readable           = false;
+    nextImg.writable           = true;
+    nextImg.storageImageFormat = DataFormat::eR8G8B8A8UNORM;
+    prog.bindings.push_back(std::move(nextImg));
+
+    ProgramBindingContract validParam;
+    validParam.name            = "HistoryValidParam";
+    validParam.kind            = ProgramBindingKind::eValue;
+    validParam.readable        = true;
+    validParam.writable        = false;
+    validParam.valueByteSize   = 4u;
+    validParam.valueScalarKind = ProgramValueScalarKind::eBool;
+    prog.bindings.push_back(std::move(validParam));
+
+    ProgramBindingContract stepParam;
+    stepParam.name            = "StepParam";
+    stepParam.kind            = ProgramBindingKind::eValue;
+    stepParam.readable        = true;
+    stepParam.writable        = false;
+    stepParam.valueByteSize   = 4u;
+    stepParam.valueScalarKind = ProgramValueScalarKind::eUInt32;
+    prog.bindings.push_back(std::move(stepParam));
+
+    ProgramBindingContract seedParam;
+    seedParam.name            = "SeedParam";
+    seedParam.kind            = ProgramBindingKind::eValue;
+    seedParam.readable        = true;
+    seedParam.writable        = false;
+    seedParam.valueByteSize   = 4u;
+    seedParam.valueScalarKind = ProgramValueScalarKind::eUInt32;
+    prog.bindings.push_back(std::move(seedParam));
+    return prog;
+}
+
+ProgramContract MakeTemporalPostContract()
+{
+    ProgramContract prog;
+    prog.name           = "TemporalPost";
+    prog.stages         = RHIFlags<RHIShaderStageFlagBits>(RHIShaderStageFlagBits::eCompute);
+    prog.workgroupSize  = {8u, 8u, 1u};
+    prog.dispatchDomain = DispatchDomain::e2D;
+    prog.boundsChecked  = true;
+    prog.revision       = 1u;
+
+    ProgramBindingContract inImg;
+    inImg.name               = "InImage";
+    inImg.kind               = ProgramBindingKind::eStorageImage;
+    inImg.readable           = true;
+    inImg.writable           = false;
+    inImg.storageImageFormat = DataFormat::eR8G8B8A8UNORM;
+    prog.bindings.push_back(std::move(inImg));
+
+    ProgramBindingContract outImg;
+    outImg.name               = "OutImage";
+    outImg.kind               = ProgramBindingKind::eStorageImage;
+    outImg.readable           = false;
+    outImg.writable           = true;
+    outImg.storageImageFormat = DataFormat::eR8G8B8A8UNORM;
+    prog.bindings.push_back(std::move(outImg));
+
+    ProgramBindingContract postParam;
+    postParam.name            = "PostParam";
+    postParam.kind            = ProgramBindingKind::eValue;
+    postParam.readable        = true;
+    postParam.writable        = false;
+    postParam.valueByteSize   = 4u;
+    postParam.valueScalarKind = ProgramValueScalarKind::eUInt32;
+    prog.bindings.push_back(std::move(postParam));
+    return prog;
+}
 } // namespace
 
 rc::RenderFeatureType ClearTargetFeature::Type()
@@ -317,6 +409,21 @@ bool BuildHostProfileRegistry(std::string_view           profileName,
         if (ok && outHostContract != nullptr)
         {
             *outHostContract = std::move(localContract);
+        }
+    }
+    else if (profileName == "temporal")
+    {
+        outCanonicalName = "temporal";
+        HostContract localContract;
+        ok = RegisterRasterProfile(outRegistry, localContract, outError);
+        if (ok)
+        {
+            localContract.programs.push_back(MakeTemporalStepContract());
+            localContract.programs.push_back(MakeTemporalPostContract());
+            if (outHostContract != nullptr)
+            {
+                *outHostContract = std::move(localContract);
+            }
         }
     }
     else if (profileName == "stock")

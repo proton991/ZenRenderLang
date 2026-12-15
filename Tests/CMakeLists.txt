@@ -41,18 +41,30 @@ if(TARGET zrlc)
         ZRL_CLI_PATH="$<TARGET_FILE:zrlc>")
 endif()
 
+add_executable(ZenRenderLangTemporalUnitTests TemporalHistoryUnitTests.cpp)
+target_link_libraries(ZenRenderLangTemporalUnitTests PRIVATE ZenRenderLang::Compiler ZenRenderLangHostProfiles)
+target_compile_definitions(ZenRenderLangTemporalUnitTests PRIVATE
+    ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
+if(TARGET zrlc)
+    target_compile_definitions(ZenRenderLangTemporalUnitTests PRIVATE
+        ZRL_CLI_PATH="$<TARGET_FILE:zrlc>")
+endif()
+
 if(MSVC)
     target_compile_options(ZenRenderLangSkeletonTests PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(ZenRenderLangFrontendTests PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(ZenRenderLangCompositionTests PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(ZenRenderLangAuthoredComputeTransferTests PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(ZenRenderLangAuthoredRasterTests PRIVATE /W4 /permissive- /utf-8)
+    target_compile_options(ZenRenderLangTemporalUnitTests PRIVATE /W4 /permissive- /utf-8)
 else()
     target_compile_options(ZenRenderLangSkeletonTests PRIVATE -Wall -Wextra)
     target_compile_options(ZenRenderLangFrontendTests PRIVATE -Wall -Wextra)
     target_compile_options(ZenRenderLangCompositionTests PRIVATE -Wall -Wextra)
     target_compile_options(ZenRenderLangAuthoredComputeTransferTests PRIVATE -Wall -Wextra)
     target_compile_options(ZenRenderLangAuthoredRasterTests PRIVATE -Wall -Wextra)
+    target_compile_options(ZenRenderLangTemporalUnitTests PRIVATE -Wall -Wextra)
 endif()
 
 add_test(NAME ZenRenderLangSkeletonTests COMMAND ZenRenderLangSkeletonTests)
@@ -69,6 +81,9 @@ set_tests_properties(ZenRenderLangAuthoredComputeTransferTests PROPERTIES LABELS
 
 add_test(NAME ZenRenderLangAuthoredRasterTests COMMAND ZenRenderLangAuthoredRasterTests)
 set_tests_properties(ZenRenderLangAuthoredRasterTests PROPERTIES LABELS unit)
+
+add_test(NAME ZenRenderLangTemporalUnitTests COMMAND ZenRenderLangTemporalUnitTests)
+set_tests_properties(ZenRenderLangTemporalUnitTests PROPERTIES LABELS unit)
 
 if(TARGET zrlc)
     add_test(NAME ZenRenderLangCliVersion COMMAND zrlc --version)
@@ -145,6 +160,16 @@ if(TARGET zrlc)
     set_tests_properties(ZenRenderLangCliInspectComputeReadback PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "Required programs \\(1\\):")
+
+    add_test(NAME ZenRenderLangCliCheckTemporalAccum COMMAND zrlc check --profile temporal "${CMAKE_SOURCE_DIR}/Examples/TemporalHost/TemporalAccum.zrl")
+    set_tests_properties(ZenRenderLangCliCheckTemporalAccum PROPERTIES
+        LABELS unit
+        PASS_REGULAR_EXPRESSION "full check passed for pipeline 'TemporalAccumDemo' with profile 'temporal'")
+
+    add_test(NAME ZenRenderLangCliInspectTemporalAccum COMMAND zrlc inspect --profile temporal "${CMAKE_SOURCE_DIR}/Examples/TemporalHost/TemporalAccum.zrl")
+    set_tests_properties(ZenRenderLangCliInspectTemporalAccum PROPERTIES
+        LABELS unit
+        PASS_REGULAR_EXPRESSION "Required programs \\(2\\):")
 endif()
 
 if(ZRL_BUILD_STOCK_PROFILE)
@@ -248,6 +273,29 @@ if(ZRL_BUILD_GPU_TESTS)
             foreach(async_mode IN ITEMS off on)
                 set(test_name "ZenRenderLangRasterMixedGpu.${exec_mode}.async_${async_mode}")
                 add_test(NAME "${test_name}" COMMAND ZenRenderLangRasterMixedGpuTests "--${exec_mode}" --async "${async_mode}")
+                set_tests_properties("${test_name}" PROPERTIES LABELS gpu RUN_SERIAL TRUE)
+            endforeach()
+        endforeach()
+    endif()
+
+    if(TARGET ZenRenderLangTemporalShaders)
+        add_executable(ZenRenderLangTemporalGpuTests TemporalHistoryGpuTests.cpp)
+        add_dependencies(ZenRenderLangTemporalGpuTests ZenRenderLangTemporalShaders)
+        target_link_libraries(ZenRenderLangTemporalGpuTests PRIVATE ZenRenderLang::Compiler ZenRender::Features ZenRHI::Vulkan)
+        target_compile_definitions(ZenRenderLangTemporalGpuTests PRIVATE
+            ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+            ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp"
+            ZRL_TEMPORAL_SHADER_DIR="${ZRL_TEMPORAL_SHADER_DIR}")
+        if(MSVC)
+            target_compile_options(ZenRenderLangTemporalGpuTests PRIVATE /W4 /permissive- /utf-8)
+        else()
+            target_compile_options(ZenRenderLangTemporalGpuTests PRIVATE -Wall -Wextra)
+        endif()
+
+        foreach(exec_mode IN ITEMS inline threaded)
+            foreach(async_mode IN ITEMS off on)
+                set(test_name "ZenRenderLangTemporalGpu.${exec_mode}.async_${async_mode}")
+                add_test(NAME "${test_name}" COMMAND ZenRenderLangTemporalGpuTests "--${exec_mode}" --async "${async_mode}")
                 set_tests_properties("${test_name}" PROPERTIES LABELS gpu RUN_SERIAL TRUE)
             endforeach()
         endforeach()

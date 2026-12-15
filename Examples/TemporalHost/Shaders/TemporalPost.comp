@@ -1,0 +1,24 @@
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 0, rgba8) readonly uniform image2D InImage;
+layout(set = 1, binding = 1, rgba8) writeonly uniform image2D OutImage;
+layout(set = 1, binding = 2) uniform PostParam
+{
+    uint postBias;
+};
+
+void main()
+{
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size  = imageSize(OutImage);
+    if (coord.x < size.x && coord.y < size.y)
+    {
+        vec4 src = imageLoad(InImage, coord);
+        uint r   = (uint(round(src.r * 255.0)) + postBias) & 255u;
+        uint g   = uint(round(src.g * 255.0));
+        uint b   = uint(round(src.b * 255.0));
+        uint a   = uint(round(src.a * 255.0));
+        imageStore(OutImage, coord, vec4(float(r) / 255.0, float(g) / 255.0, float(b) / 255.0, float(a) / 255.0));
+    }
+}

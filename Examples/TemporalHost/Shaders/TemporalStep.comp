@@ -1,0 +1,49 @@
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 0, rgba8) readonly uniform image2D PrevHistory;
+layout(set = 1, binding = 1, rgba8) writeonly uniform image2D NextHistory;
+layout(set = 1, binding = 2) uniform HistoryValidParam
+{
+    uint historyValid;
+};
+layout(set = 1, binding = 3) uniform StepParam
+{
+    uint stepDelta;
+};
+layout(set = 1, binding = 4) uniform SeedParam
+{
+    uint seedValue;
+};
+
+void main()
+{
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size  = imageSize(NextHistory);
+    if (coord.x < size.x && coord.y < size.y)
+    {
+        uint r;
+        uint g;
+        uint b;
+        uint a;
+        if (historyValid != 0u)
+        {
+            vec4 prev  = imageLoad(PrevHistory, coord);
+            uint prevR = uint(round(prev.r * 255.0));
+            uint prevG = uint(round(prev.g * 255.0));
+            uint prevB = uint(round(prev.b * 255.0));
+            r          = (prevR + stepDelta) & 255u;
+            g          = (prevG + 1u) & 255u;
+            b          = (prevB * 3u + stepDelta + uint(coord.x) + uint(coord.y)) & 255u;
+            a          = 255u;
+        }
+        else
+        {
+            r = (seedValue + uint(coord.x)) & 255u;
+            g = 1u;
+            b = (seedValue + uint(coord.y) * 7u + stepDelta) & 255u;
+            a = 128u;
+        }
+        imageStore(NextHistory, coord, vec4(float(r) / 255.0, float(g) / 255.0, float(b) / 255.0, float(a) / 255.0));
+    }
+}
