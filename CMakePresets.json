@@ -1,0 +1,124 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 24,
+        "patch": 0
+    },
+    "configurePresets": [
+        {
+            "name": "zrl-base-vs18",
+            "hidden": true,
+            "generator": "Visual Studio 18 2026",
+            "architecture": {
+                "value": "x64",
+                "strategy": "set"
+            },
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "ZEN_RENDER_SOURCE_DIR": "${sourceDir}/../ZenEngine/ZenRender",
+                "ZEN_RHI_SOURCE_DIR": "${sourceDir}/../ZenEngine/ZenRHI",
+                "ZEN_FOUNDATION_SOURCE_DIR": "${sourceDir}/../ZenEngine/ZenFoundation",
+                "ZEN_EXTERNAL_DIR": "${sourceDir}/../ZenEngine/External",
+                "ZRL_BUILD_CLI": "ON",
+                "ZRL_BUILD_TESTS": "ON",
+                "ZRL_BUILD_EXAMPLES": "ON",
+                "ZRL_INSTALL": "OFF"
+            }
+        },
+        {
+            "name": "zrl-minimal",
+            "displayName": "ZRL Minimal CPU (VS 18 2026 x64)",
+            "description": "CPU-only compiler, CLI, minimal consumer and unit tests with Editor and RenderCore absent.",
+            "inherits": "zrl-base-vs18",
+            "cacheVariables": {
+                "ZRL_BUILD_STOCK_PROFILE": "OFF",
+                "ZRL_BUILD_GPU_TESTS": "OFF",
+                "ZENRENDER_BUILD_RENDERER": "ON",
+                "ZENRENDER_BUILD_RENDERCORE": "OFF",
+                "ZENRENDER_BUILD_RUNTIME": "OFF",
+                "ZENRENDER_BUILD_FEATURES": "OFF",
+                "ZENRENDER_BUILD_SCENE": "OFF"
+            }
+        },
+        {
+            "name": "zrl-validation",
+            "displayName": "ZRL Full Validation (VS 18 2026 x64)",
+            "description": "Compiler, CLI, examples, optional RenderCore stock profile checks, and future GPU tests.",
+            "inherits": "zrl-base-vs18",
+            "cacheVariables": {
+                "ZRL_BUILD_STOCK_PROFILE": "ON",
+                "ZRL_BUILD_GPU_TESTS": "ON",
+                "ZENRENDER_BUILD_RENDERER": "ON",
+                "ZENRENDER_BUILD_RENDERCORE": "ON",
+                "ZENRENDER_BUILD_RUNTIME": "ON",
+                "ZENRENDER_BUILD_FEATURES": "ON",
+                "ZENRENDER_BUILD_SCENE": "ON"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "zrl-minimal",
+            "displayName": "Build ZRL Minimal CPU (Release)",
+            "configurePreset": "zrl-minimal",
+            "configuration": "Release"
+        },
+        {
+            "name": "zrl-minimal-debug",
+            "displayName": "Build ZRL Minimal CPU (Debug)",
+            "configurePreset": "zrl-minimal",
+            "configuration": "Debug"
+        },
+        {
+            "name": "zrl-validation",
+            "displayName": "Build ZRL Validation (Release)",
+            "configurePreset": "zrl-validation",
+            "configuration": "Release"
+        },
+        {
+            "name": "zrl-validation-debug",
+            "displayName": "Build ZRL Validation (Debug)",
+            "configurePreset": "zrl-validation",
+            "configuration": "Debug"
+        }
+    ],
+    "testPresets": [
+        {
+            "name": "zrl-minimal",
+            "displayName": "Test ZRL Minimal CPU (Release)",
+            "configurePreset": "zrl-minimal",
+            "configuration": "Release",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "zrl-minimal-debug",
+            "displayName": "Test ZRL Minimal CPU (Debug)",
+            "configurePreset": "zrl-minimal",
+            "configuration": "Debug",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "zrl-validation",
+            "displayName": "Test ZRL Validation (Release)",
+            "configurePreset": "zrl-validation",
+            "configuration": "Release",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "zrl-validation-debug",
+            "displayName": "Test ZRL Validation (Debug)",
+            "configurePreset": "zrl-validation",
+            "configuration": "Debug",
+            "output": {
+                "outputOnFailure": true
+            }
+        }
+    ]
+}

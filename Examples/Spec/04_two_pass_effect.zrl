@@ -1,0 +1,106 @@
+// Example 4: Two-pass authored features with compute, transient resources,
+// explicit versioning, and transfer/raster consumption.
+// Showcases both the compute+transfer pattern (ComputeReadback contract)
+// and a compute+fullscreen-raster pattern (Presentation contract).
+//
+// Invariants illustrated:
+// - Neither feature enables `allow_culling` because both perform observable
+//   writes to imported host-owned resources (`dstWritten` / `composited`).
+// - Only transient-writing passes (`WritePattern`, `Generate`) opt into
+//   pass-level `allow_culling`.
+// - `WritePattern` is an unguarded shader for exactly 256 elements (4 x 64);
+//   `elementCount` is therefore constrained to `range 256 .. 256`. Variable or
+//   odd extents require a separately bounds-checked shader.
+
+feature PatternReadback
+{
+    input  readback: ReadbackBuffer; // Host-registered RHIResourcePtr<RHIBuffer>
+    output data:     buffer;
+
+    setting elementCount: uint32 = 256 range 256 .. 256;
+    setting groupSize:    uint32 = 64  range 64 .. 64;
+
+    transient pattern: buffer
+    {
+        size:  setting.elementCount * 4;
+        usage: [StorageBuffer, TransferSrcBuffer];
+    };
+
+    import dst = buffer(readback, contents: undefined);
+
+    version patternWritten = next(pattern);
+    version dstWritten     = next(dst);
+
+    pass WritePattern: compute
+    {
+        program: "WritePattern";
+        allow_culling;
+        bind storage_buffer("Pattern") = patternWritten full_write;
+        dispatch(setting.elementCount / setting.groupSize, 1, 1)
+            workgroup(setting.groupSize, 1, 1);
+    }
+
+    pass CopyResult: transfer
+    {
+        copy_buffer(patternWritten -> dstWritten,
+                    src_offset: 0,
+                    dst_offset: 0,
+                    size:       setting.elementCount * 4);
+    }
+
+    output data = dstWritten;
+}
+
+feature ComputeToFullscreenRaster
+{
+    input  target: image;
+    output color:  texture;
+
+    setting gain: float = 1.0 range 0.0 .. 4.0;
+
+    import dst = texture(target, contents: undefined);
+
+    transient intermediate: texture
+    {
+        format: R8G8B8A8UNORM;
+        extent: (dst.width, dst.height);
+        usage:  [Storage, Sampled];
+    };
+
+    version generated  = next(intermediate);
+    version composited = next(dst);
+
+    pass Generate: compute
+    {
+        program: "GenerateGradient";
+        allow_culling;
+        bind storage_image("OutImage") = generated full_write;
+        bind value("Gain")             = setting.gain;
+        dispatch(ceil_div(dst.width, 8), ceil_div(dst.height, 8), 1)
+            workgroup(8, 8, 1);
+    }
+
+    pass Composite: raster
+    {
+        program: "CompositeFullscreen";
+        color_attachment(slot: 0, target: composited, load: clear, store: store);
+        viewport(0, 0, dst.width, dst.height);
+        bind sampled_texture("gradient") = ("LinearClamp", generated);
+        draw_fullscreen;
+    }
+
+    output color = composited;
+}
+
+pipeline TwoPassDemo
+{
+    input target: image;
+
+    step Effect: ComputeToFullscreenRaster
+    {
+        target = target;
+        setting gain = 1.25;
+    }
+
+    result Effect.color;
+}

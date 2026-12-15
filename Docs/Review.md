@@ -1,0 +1,77 @@
+# Local implementation review
+
+The authoritative task list is [ZenRenderLangPlan.md](ZenRenderLangPlan.md). This log records independent reviews and any outstanding cases. The unmodified external plan at E:/Dev/ZenRenderLangPlan.md had SHA256 28B9B781AC87DB39E79116EE23EE10546A073F4708AF5A90D45631853C4CE6EE.
+
+Work began in an absent E:/Dev/ZenRenderLang directory on 2026-12-15. The new repository has no remotes. The development branch is codex/zenrenderlang-v1. The implementation worker is C:/Users/cxy/AppData/Local/agy/bin/agy.exe 1.5.30 in local print mode. Work orders and session reports live under the excluded .review/ directory alongside manager build and test logs. Each reviewed code revision is identified by the Git tree hash before updating the checklist and this log.
+
+## Dependency baseline
+
+Each revision and status listing below ends with the hash of the local binary diff from HEAD. This is a working tree comparison, including uncommitted GI edits. The inventories use GIT_OPTIONAL_LOCKS=0 in the sibling checkouts.
+
+```text
+ZenEngine aa8359e0c3a823def11594e4b338132f4fc6ce4d
+## main...origin/main
+ M Docs/HybridGI/HWRTMaterialAndGICleanupPlan.md
+ M Docs/ZenRenderGIRefinementPlan.md
+ m ZenRender
+ m ZenTest
+?? Tools/prepare_transmissive_gltf.py
+1908564390398c39cc342857be60706ebfeac4b4
+ZenEngine/ZenFoundation e634082df38fdfd513f9229ccf443007f9c679bd
+## main...origin/main
+e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+ZenEngine/ZenRHI 8d21fd0860c22e5fa767222d53d6b503c2cd1fdf
+## main...origin/main
+e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+ZenEngine/ZenRender 2b44b2f46c0660ba656f6b1f3928ba6ff91c650d
+## main...origin/main
+ M Include/ZenRender/Features/GI/GlossyReflections.h
+ M Include/ZenRender/Features/Shared/ScreenProbeGI.h
+ M Shaders/VoxelGI/glossy_reflection.glsl
+ M Shaders/VoxelGI/glossy_reflection_clamp.comp
+ D Shaders/VoxelGI/glossy_reflection_clear.comp
+ D Shaders/VoxelGI/glossy_reflection_filter.comp
+ M Shaders/VoxelGI/glossy_reflection_filter_common.glsl
+ M Shaders/VoxelGI/glossy_reflection_filter_horizontal.comp
+ M Shaders/VoxelGI/glossy_reflection_filter_vertical.comp
+ M Shaders/VoxelGI/glossy_reflection_temporal.glsl
+ M Shaders/VoxelGI/screen_probe_clear.glsl
+ M Shaders/VoxelGI/screen_probe_filter.glsl
+ M Shaders/VoxelGI/screen_probe_gather_specular.glsl
+ M Shaders/VoxelGI/screen_probe_history.glsl
+ M Shaders/VoxelGI/screen_probe_pixel_guide.glsl
+ M Shaders/VoxelGI/screen_probe_place.comp
+ M Shaders/VoxelGI/screen_probe_reflection_history.glsl
+ M Source/Features/GI/GlossyReflections.cpp
+ M Source/Features/GI/GlossyReflectionsFeature.cpp
+ M Source/Features/GI/ScreenProbeFeature.cpp
+ M Source/Features/GI/ScreenProbeGI.cpp
+ M Source/Renderer/ShaderPrograms.cpp
+218cac0117ac5b5de27bed499e0b1b314efe8ebe
+ZenEngine/ZenAssetProcessor 39985234d35cc5fe65fe0b20726d05224d6ba90a
+## main...origin/main
+e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+ZenEngine/ZenTest 2800e8a295f0c52d3fd5b5aa4ce0d905ab2cc80a
+## main...origin/main
+ M Playgrounds/PG06_DynamicTemporal/wall_flicker.py
+ M RenderCore/GPU/Modules/HybridGIPassListTests.inl
+02ee339d60d8ff15b05a1643f3692fdfefc7258b
+ZenEngine/ZenSample 4bbb2df933c202a86412b1c46e7200a301635635
+## main...origin/main
+e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+```
+
+The manager uses the MSVC x64 Developer PowerShell with CMake 4.4.2. For independent incremental checks, use the following in addition to the documented presets.
+
+```powershell
+cmake --preset zrl-minimal -B build/cpu -G "Ninja Multi-Config" -A "" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+cmake --preset zrl-validation -B build/full -G "Ninja Multi-Config" -A "" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+cmake --build build/full --config Release --parallel 12
+ctest --test-dir build/full -C Release -L unit --output-on-failure --no-tests=error -V
+```
+
+## M0 · Accepted
+
+Baseline empty repository. Reviewed tree 1e72b579b4824d25976559505f34cc884829a04d.
+
+Clean MSVC Release builds (Visual Studio build/review0, Ninja build/cpu and build/full), 4/4 minimal unit cases in Release and Debug, 5/5 validation unit cases. dumpbin /dependents found only system and C++ runtime libraries. An attempted check failed explicitly with exit 3 at the M0 stub. Evidence in .review/m0-test.log, m0-debug.log, cpu-test.log, full-test.log, m0b.jsonl and m0c.jsonl. The first documentation repair session stalled and was replaced. Reviewed fixes removed a dangling GI example pipeline, constrained the unguarded dispatch and defined contextual names and import rules. Approved direct compute, checked copies and one full-screen color attachment. The existing ZenEngine Docs/ZenRenderGIRefinementPlan.md changed independently at 13:50, yielding main repository diff hash bad5d2ba30dcce9605e9b684070d6dfdf3cdb57c. No sibling files edited by this project.

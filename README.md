@@ -1,0 +1,55 @@
+# ZenRenderLang (ZRL)
+
+**Zen Rendering Language (ZRL)** is a C++20 textual authoring language and compiler for `ZenRender` (`0.2.0` release series). Developers compose render pipelines from native and reusable features and author multi-pass GPU features in `.zrl` files using existing shader programs, running through the public `ZenRender` API without modifying `ZenEngine`.
+
+## Authoritative documentation
+
+- **Implementation & review plan (authoritative):** [Docs/ZenRenderLangPlan.md](Docs/ZenRenderLangPlan.md)
+- **Language specification, grammar & API mapping:** [Docs/LanguageSpec.md](Docs/LanguageSpec.md)
+- **Contributor & C++ engineering rules:** [AGENTS.md](AGENTS.md)
+
+## Repository layout
+
+| Path | Responsibility |
+| --- | --- |
+| `Include/ZenRenderLang/` | Public C++20 headers for `ZenRenderLang::Compiler` (`zen::zrl`) |
+| `Source/` | Handwritten compiler implementation (links only `ZenRender::Renderer`) |
+| `Tools/zrlc/` | Command-line driver `zrlc` (`check`, `build`, `inspect`) |
+| `Examples/Spec/` | Four worked `.zrl` design examples from the specification |
+| `Examples/MinimalConsumer/` | CPU-only consumer proving public header linkage without Editor or RenderCore |
+| `Tests/` | Unit tests (`unit`) and future GPU tests (`gpu`) via CTest |
+| `CMake/` | CMake package configuration templates |
+| `Docs/` | Authoritative plan and language specification |
+
+## Dependencies and isolation
+
+`ZenRenderLang` requires C++20, CMake 3.24+ and matching `ZenRender` / `ZenRHI` / `ZenFoundation` (`0.2.x`).
+
+- **Installed packages:** Omit source override paths and supply `CMAKE_PREFIX_PATH` so `find_package(ZenRender 0.2 CONFIG REQUIRED COMPONENTS Renderer)` resolves installed targets.
+- **Parent build:** Reuse existing `ZenRender::Renderer`, `ZenRHI::Core` and `ZenFoundation::Foundation` targets automatically.
+- **Local sibling development:** Set `ZEN_RENDER_SOURCE_DIR`, `ZEN_RHI_SOURCE_DIR`, `ZEN_FOUNDATION_SOURCE_DIR`, and optionally `ZEN_EXTERNAL_DIR` (read-only local third-party sources such as `../ZenEngine/External`) so no network fetches occur and sibling repositories stay strictly read-only.
+
+## Quick start (MSVC Visual Studio 18 2026)
+
+Minimal CPU-only build (no Editor, RenderCore, Vulkan backend or GPU device):
+
+```powershell
+cmake --preset zrl-minimal
+cmake --build --preset zrl-minimal
+ctest --preset zrl-minimal -L unit --output-on-failure --no-tests=error
+
+cmake --build --preset zrl-minimal-debug
+ctest --preset zrl-minimal-debug -L unit --output-on-failure --no-tests=error
+```
+
+Validation build (adds optional `ZenRender::RenderCore` stock profile checks while keeping `ZenRenderLang::Compiler` isolated):
+
+```powershell
+cmake --preset zrl-validation
+cmake --build --preset zrl-validation
+ctest --preset zrl-validation -L unit --output-on-failure --no-tests=error
+```
+
+## Contributing
+
+Follow [AGENTS.md](AGENTS.md) and format all C++ edits with `.clang-format` before review. Keep all builds, logs and temporary artifacts inside ignored `build/`.

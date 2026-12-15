@@ -1,0 +1,23 @@
+# Build outputs, logs and temporary artifacts
+build/
+out/
+.cache/
+compile_commands.json
+
+# IDE and editor state
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln.docstates
+
+# Compiled binaries and debug symbols outside build/
+*.exe
+*.dll
+*.lib
+*.pdb
+*.ilk
+*.obj
+*.spv
+*.zenpipeline

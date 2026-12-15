@@ -1,0 +1,41 @@
+// Example 3: Self-contained GI feature library forwarding opaque host bundles.
+// Demonstrates a library file (no `pipeline` entry point) that groups the four
+// screen-probe GI stages into a reusable composition `feature` lowering to
+// `zen::rc::RenderSubgraph`. All bundle types (`GIGather`, `ScreenProbeLighting`,
+// `GlossyLighting`, `ProbeSources`, `LightingSources`) match the stable host IDs
+// registered in ZenRender/Source/Renderer/ScenePipeline.cpp.
+// Wiring the provisional `ScreenProbeGather.probeSources` (`ProbeSources`)
+// directly to a `LightingSources` output is rejected by port type mismatch;
+// `PixelGather.sources` must supply the final lighting sources bundle.
+
+feature ScreenProbeGI
+{
+    input  gather:  GIGather;
+    output sources: LightingSources;
+
+    step ScreenProbe: ScreenProbe
+    {
+        gather = gather;
+    }
+
+    step GlossyReflections: GlossyReflections
+    {
+        gather = gather;
+        probes = ScreenProbe.probes;
+    }
+
+    step ScreenProbeGather: ScreenProbeGather
+    {
+        gather = gather;
+        probes = ScreenProbe.probes;
+        glossy = GlossyReflections.glossy;
+    }
+
+    step PixelGather: PixelGather
+    {
+        gather       = gather;
+        probeSources = ScreenProbeGather.probeSources;
+    }
+
+    result sources = PixelGather.sources;
+}

@@ -1,0 +1,56 @@
+// Example 2: Reused subgraph with typed boundaries and exposed ranged settings.
+// Composition feature `BlitStage` lowers to `zen::rc::RenderSubgraph`.
+// Two independent instances (`Primary` and `Secondary`) override the exposed
+// setting independently while expanding into the same RDG workload.
+
+feature BlitStage
+{
+    input  source: texture<R8G8B8A8UNORM>;
+    input  target: image;
+    output color:  texture<R8G8B8A8UNORM>;
+
+    setting exposure: float  = 1.0 range 0.25 .. 4.0;
+    setting passes:   uint32 = 1   range 1 .. 4;
+
+    step Tone: AdjustExposure
+    {
+        source = source;
+        setting scale = expose exposure;
+    }
+
+    step Write: CopyTexture
+    {
+        source = Tone.color;
+        target = target;
+    }
+
+    result color = Write.color;
+}
+
+pipeline DualBlit
+{
+    input inputImage:     image;
+    input primaryTarget:  image;
+    input secondaryTarget: image;
+
+    step Read: TextureInput
+    {
+        image = inputImage;
+    }
+
+    step Primary: BlitStage
+    {
+        source = Read.color;
+        target = primaryTarget;
+        setting exposure = 1.0;
+    }
+
+    step Secondary: BlitStage
+    {
+        source = Primary.color;
+        target = secondaryTarget;
+        setting exposure = 1.5;
+    }
+
+    result Secondary.color;
+}

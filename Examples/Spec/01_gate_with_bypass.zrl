@@ -1,0 +1,38 @@
+// Example 1: Gate with a bypass (modeled on ZenRender/Example/TwoViews.cpp).
+// Demonstrates host inputs (registered custom types + built-in image/bool),
+// repeated instances of CopyTexture, conditional gating via `when enabled`,
+// mandatory explicit `bypass`, and a single root texture result.
+
+pipeline TwoViews
+{
+    input source:  RawTexture;   // Host-registered RHITexture*
+    input tint:    Color;        // Host-registered Color
+    input target:  image;        // Built-in RHIResourcePtr<RHITexture>
+    input extra:   image;
+    input enabled: bool;
+
+    step Seed: ClearTarget
+    {
+        target = source;
+        tint   = tint;
+    }
+
+    step First: CopyTexture
+    {
+        source = Seed.color;
+        target = target;
+    }
+
+    step Second: CopyTexture when enabled
+    {
+        source = First.color;
+        target = extra;
+
+        bypass
+        {
+            color = First.color;
+        }
+    }
+
+    result Second.color;
+}
