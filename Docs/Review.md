@@ -119,3 +119,48 @@ Baseline 971c50e. Reviewed tree 0e962484f5a43919e81fbfae74205e7fd55a658e.
 Reviewed reload, snapshots, ownership, installed example, package config, documentation and stock tests. My ASan probe originally reproduced five failures (foreign and unrequested revisions, syntax-only publication, ignored limits, oversized root underflow). All now pass, including the new regression cases. Fixed generated ZRL literals in the second shader contract and a broken migration example. Verified both guide snippets, including 133/133 values and binary reopening. Full Release 29/29 unit, stock 4/4 GPU, minimal ASan 25/25 plus malformed input probes. Unknown ExternalStockOverlay was rejected by the actual stock server and a frame rendered before recovery. A separate manager-only headless probe compiled the read-only ZenEditor FeatureGraphDocument.cpp with existing ZenCore libraries. New, Load, Save, reload, RequestPreview, ConfigureScenePipeline and PreviewResult succeeded. Independent layout zoom 0.625, original and resaved 3,560-byte assets SHA256 6D37A4256EB39157A2645B478230183ECDA380F2485CB3321AB2AD545C3D95A9. No GUI automation.
 
 Installed to a fresh SDK under TEMP, copied the client outside both trees, cleared source overrides and checked its CMake cache and Ninja inputs for checkout paths. Unit 1/1, GPU 4/4. Each mode matched all 64 words on six frames. Endpoints 107..170 retained through broken import and stale completion, 150..213 after recovery and contract failure, 350..539 with revised shader. Evidence in .review/editor.log, m7-isolation.log, m7-asan-test.log, m7-unit-test.log, m7-stock.log, m7-guide.log, m7-external.log, m7-client-gpu.log and m7-external.sha256. Run .review/external.ps1 with a new label to repeat.
+
+## M8 · Accepted
+
+Baseline 7a8c665. Reviewed tree 6bf1a237ca35f1ee8637b39c2ae82c2519e82f61.
+
+I accepted all five demonstrations in section 1. The worker prepared [the handoff](Handoff.md) and gave me the odd-count effect brief. The worker's fresh Ninja configure hit MSVC C1902 in its headless environment. I built the release configurations independently from empty directories in Developer PowerShell. Comparing the first clean CTest lists against the incremental builds revealed one omitted consumer per configuration. The agent moved test registration before the examples, corrected project-relative paths, pinned fixture line endings and fixed duplicate package initialization. I repeated the full matrix from empty preset directories after the fixes.
+
+| Independent check | Passed | Failed / skipped |
+| --- | ---: | ---: |
+| Minimal CPU, Release and Debug | 25 + 25 | 0 / 0 |
+| Validation CPU, Release and Debug | 29 + 29 | 0 / 0 |
+| Validation GPU, Release | 20 | 0 / 0 |
+| Installed application, Release | 1 CPU + 4 GPU | 0 / 0 |
+| Installed minimal consumer, Release | 1 CPU | 0 / 0 |
+| MSVC AddressSanitizer, Release | 25 CPU + 1 isolation probe | 0 / 0 |
+
+- **Two views passed.** Checked 32×32 readbacks, three vs two live passes, untouched bypass target, the failed edit location and recovery in both views. Binary reopen, invalid replacement, locked-file failure and altered-instance export all passed in separate CLI invocations.
+- **Stock scene passed.** Matched all ten inputs and 18 instances. Native repeat, flat and grouped GI graphs gave 48/48 exact full-buffer comparisons across 128×128 PBR and settled frame 4 GI, sky on and off, with zero maximum error and zero affected pixels. No extra live RDG work. The native registry rejected the authored overlay and continued rendering. Preview through the real editor document and server was exercised headlessly in M7.
+- **Authored features passed.** Verified compute, transfer, fullscreen raster and the mixed workload. I authored [DoubleOffset.zrl](../Examples/ComputeHost/DoubleOffset.zrl) using the public guide and unchanged shaders. The same executable ran all 12 combinations of four modes and three variants. Each checked all 197 words. Enabled produced 128/1794/3460 at first/middle/last with four live passes and three dependencies. Bypassed produced 43/1709/3375 with three passes and two dependencies. Changing 85 to 86 produced 129/1795/3461. A bad binding yielded ZRL5033 at 47:29. Async disabled used the ungrouped path. With async available the dependent chain used one group on graphics.
+- **Temporal passed.** Matched the frame-by-frame sequences, queued rejection, cancellation, resize, cut, bypass, reconfiguration and retirement checks. Every GPU variant reclaimed 24/24 allocations. The negative embedded history case intentionally logged a lifecycle error.
+- **Installed consumer passed.** Rebuilt the dependency SDK offline. Verified the CLI, new host type, native feature, owned imports, stale discard and six-frame V1/V2 sequence in an isolated TEMP client. Checked both a single clean prefix without checkout paths and separate package prefixes. Installed copies remain under build/zrl-prefix and build/m8-sdk-prefix. Temporary client trees under TEMP named ZenRenderLang-m7pre-01a27901, ZenRenderLang-m7-01a27911 and ZenRenderLang-m8-01a2791c remain after policy blocked cleanup.
+
+### Reproduction and evidence
+
+Run the commands in [Handoff.md](Handoff.md) sections 3 and 4. For the additional full Debug checks use `cmake --build --preset zrl-validation-debug` and `ctest --preset zrl-validation-debug -L unit --output-on-failure --no-tests=error`. The manager ran the following from the repository root after the release build.
+
+```powershell
+build/zrl-validation/Tools/Release/zrlc.exe check --profile compute Examples/ComputeHost/DoubleOffset.zrl
+build/zrl-validation/Examples/ComputeHost/Release/ZenRenderLangComputeHost.exe Examples/ComputeHost/DoubleOffset.zrl --elements 197 --flag 1 --verify-offset 125 --threaded --async on
+build/zrl-validation/Examples/ComputeHost/Release/ZenRenderLangComputeHost.exe Examples/ComputeHost/DoubleOffset.zrl --elements 197 --flag 0 --verify-offset 40 --inline --async off
+```
+
+Local evidence under .review includes m8final-commands.log, m8final-*-full.log, m8-repeat-gpu-full.log, m8final-effect.log, m8-external.log and m8-client-gpu.log. A second GPU run after the Debug shader build passed 20/20 with identical 140 selected pixel, workload, differential and retirement records. Sanitizer flags were /fsanitize=address /Zi with /DEBUG /INCREMENTAL:NO. The scripts sanitize.ps1, reload.ps1, probes.ps1 and effect.ps1 take a fresh log label. All 128 malformed byte streams were rejected. Formatter dry-run passed for all tracked C++ files. Minimal zrlc had only Windows and C++ runtime DLLs.
+
+| SHA256 subject | Digest |
+| --- | --- |
+| m8final-files.sha256, including 608 SPIR-V files | C94707F29F200F15B743D3E935E9875BADAB296A065B4F393913F2E77F9550D2 |
+| m8-external.sha256 | A6033BDFDE432BAF6175C55CF1D398DDCEB0C3DAC248B727426F9842E76F17FE |
+| m8final-inventory.txt | 9E9FB00A79A37B232A4EB3E0C162E0580E91DA43D8F7474237BB17356C88C77C |
+| Release ComputeHost before and after the challenge | E0BDED257CF718E6F8A5062F6242060E7869713F096FBA3E454E4C00B179D9CE |
+| DoubleOffset.zrl | 0F72F4D21E4A3D193C1EED82D50E3DB700BE6C2E85B864113C5CA7E6DA33CCED |
+
+RTX 5080, Vulkan 621.47, inline and threaded with async disabled and available. The validation layer reported no VUID errors. VK_EXT_validation_features and VK_EXT_layer_settings were unavailable. Build warnings include conversions in upstream headers and missing SPIRV-Tools Debug symbols. Hardware GI was selected. Compute fallback, GUI interaction, timing and other GPUs were outside the observed coverage.
+
+I checked all 89 changed paths against M0 (m8-changed-paths.txt). No upstream edits, remote, tags or publication. All seven original HEADs and the external plan hash were unchanged. Independent edits during the project left new diff hashes for ZenEngine beecd045e64341c49071216acb394c498174f072, ZenRender 7d4fad5b566a0f4e158a8f18664040489c55dbcf and ZenTest 3d2e758213b82a754876991c06defa2ab36a9940. The final ZenRender dirty paths also include GIFeatures.h and ScreenProbeGatherFeature.cpp. The start and end inventories for M8 matched.

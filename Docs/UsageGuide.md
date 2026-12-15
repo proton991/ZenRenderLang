@@ -311,20 +311,20 @@ Instead of writing a `RenderFeature` subclass that allocates transient buffers, 
 Install `ZenRenderLang` against an installed `ZenRender` / `ZenRHI` / `ZenFoundation` (`0.2.x`) prefix:
 
 ```powershell
-cmake -S E:/Dev/ZenRenderLang -B build/m7-pkg -G Ninja -DCMAKE_BUILD_TYPE=Release `
+cmake -S E:/Dev/ZenRenderLang -B build/zrl-pkg -G Ninja -DCMAKE_BUILD_TYPE=Release `
       -DCMAKE_PREFIX_PATH=E:/Dev/ZenRenderLang/build/sdk-prefix `
-      -DCMAKE_INSTALL_PREFIX=E:/Dev/ZenRenderLang/build/m7-prefix `
+      -DCMAKE_INSTALL_PREFIX=E:/Dev/ZenRenderLang/build/zrl-prefix `
       -DZRL_INSTALL=ON -DZRL_BUILD_TESTS=OFF -DZRL_BUILD_CLI=ON
-cmake --build build/m7-pkg --parallel 12
-cmake --install build/m7-pkg
+cmake --build build/zrl-pkg --parallel 12
+cmake --install build/zrl-pkg
 ```
 
 Installed layout:
 - `lib/cmake/ZenRenderLang/` — CMake package config (`COMPONENTS Compiler`, optional `CLI`)
 - `include/ZenRenderLang/` — public C++20 headers
 - `bin/zrlc.exe` — CLI driver (`ZenRenderLang::zrlc`)
-- `share/doc/ZenRenderLang/` — `README.md`, `LanguageSpec.md`, `UsageGuide.md`
-- `share/ZenRenderLang/examples/` — standalone examples including `InstalledConsumer`
+- `share/doc/ZenRenderLang/` — `LanguageSpec.md`, `UsageGuide.md`
+- `share/ZenRenderLang/examples/` — example sources, including standalone CMake projects `MinimalConsumer` and `InstalledConsumer`; full validation targets (including `ComputeHost` and `RasterHost`) require the `ZenRender` source checkout for its example shaders
 
 ### Consuming from an independent project
 

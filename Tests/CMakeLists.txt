@@ -4,8 +4,8 @@ target_link_libraries(ZenRenderLangSkeletonTests PRIVATE ZenRenderLang::Compiler
 add_executable(ZenRenderLangFrontendTests ParserAndFrontendTests.cpp)
 target_link_libraries(ZenRenderLangFrontendTests PRIVATE ZenRenderLang::Compiler)
 target_compile_definitions(ZenRenderLangFrontendTests PRIVATE
-    ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-    ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
+    ZRL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    ZRL_TEST_TMP_DIR="${PROJECT_BINARY_DIR}/zrl_test_tmp")
 if(TARGET zrlc)
     target_compile_definitions(ZenRenderLangFrontendTests PRIVATE
         ZRL_CLI_PATH="$<TARGET_FILE:zrlc>")
@@ -14,8 +14,8 @@ endif()
 add_executable(ZenRenderLangCompositionTests CompositionAndCliTests.cpp)
 target_link_libraries(ZenRenderLangCompositionTests PRIVATE ZenRenderLang::Compiler ZenRenderLangHostProfiles)
 target_compile_definitions(ZenRenderLangCompositionTests PRIVATE
-    ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-    ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
+    ZRL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    ZRL_TEST_TMP_DIR="${PROJECT_BINARY_DIR}/zrl_test_tmp")
 if(TARGET zrlc)
     target_compile_definitions(ZenRenderLangCompositionTests PRIVATE
         ZRL_CLI_PATH="$<TARGET_FILE:zrlc>")
@@ -24,8 +24,8 @@ endif()
 add_executable(ZenRenderLangAuthoredComputeTransferTests AuthoredComputeTransferTests.cpp)
 target_link_libraries(ZenRenderLangAuthoredComputeTransferTests PRIVATE ZenRenderLang::Compiler ZenRenderLangHostProfiles)
 target_compile_definitions(ZenRenderLangAuthoredComputeTransferTests PRIVATE
-    ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-    ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
+    ZRL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    ZRL_TEST_TMP_DIR="${PROJECT_BINARY_DIR}/zrl_test_tmp")
 if(TARGET zrlc)
     target_compile_definitions(ZenRenderLangAuthoredComputeTransferTests PRIVATE
         ZRL_CLI_PATH="$<TARGET_FILE:zrlc>")
@@ -34,8 +34,8 @@ endif()
 add_executable(ZenRenderLangAuthoredRasterTests AuthoredRasterTests.cpp)
 target_link_libraries(ZenRenderLangAuthoredRasterTests PRIVATE ZenRenderLang::Compiler ZenRenderLangHostProfiles)
 target_compile_definitions(ZenRenderLangAuthoredRasterTests PRIVATE
-    ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-    ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
+    ZRL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    ZRL_TEST_TMP_DIR="${PROJECT_BINARY_DIR}/zrl_test_tmp")
 if(TARGET zrlc)
     target_compile_definitions(ZenRenderLangAuthoredRasterTests PRIVATE
         ZRL_CLI_PATH="$<TARGET_FILE:zrlc>")
@@ -44,8 +44,8 @@ endif()
 add_executable(ZenRenderLangTemporalUnitTests TemporalHistoryUnitTests.cpp)
 target_link_libraries(ZenRenderLangTemporalUnitTests PRIVATE ZenRenderLang::Compiler ZenRenderLangHostProfiles)
 target_compile_definitions(ZenRenderLangTemporalUnitTests PRIVATE
-    ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-    ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
+    ZRL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    ZRL_TEST_TMP_DIR="${PROJECT_BINARY_DIR}/zrl_test_tmp")
 if(TARGET zrlc)
     target_compile_definitions(ZenRenderLangTemporalUnitTests PRIVATE
         ZRL_CLI_PATH="$<TARGET_FILE:zrlc>")
@@ -54,8 +54,8 @@ endif()
 add_executable(ZenRenderLangReloadUnitTests ReloadUnitTests.cpp)
 target_link_libraries(ZenRenderLangReloadUnitTests PRIVATE ZenRenderLang::Compiler ZenRenderLangHostProfiles)
 target_compile_definitions(ZenRenderLangReloadUnitTests PRIVATE
-    ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-    ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
+    ZRL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    ZRL_TEST_TMP_DIR="${PROJECT_BINARY_DIR}/zrl_test_tmp")
 
 if(MSVC)
     target_compile_options(ZenRenderLangSkeletonTests PRIVATE /W4 /permissive- /utf-8)
@@ -107,77 +107,77 @@ if(TARGET zrlc)
         LABELS unit
         PASS_REGULAR_EXPRESSION "zrlc check \\[--syntax-only \\| --binary\\]")
 
-    add_test(NAME ZenRenderLangCliCheckSpec01 COMMAND zrlc check --profile minimal "${CMAKE_SOURCE_DIR}/Examples/Spec/01_gate_with_bypass.zrl")
+    add_test(NAME ZenRenderLangCliCheckSpec01 COMMAND zrlc check --profile minimal "${PROJECT_SOURCE_DIR}/Examples/Spec/01_gate_with_bypass.zrl")
     set_tests_properties(ZenRenderLangCliCheckSpec01 PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "full check passed")
 
-    add_test(NAME ZenRenderLangCliInspectSpec01 COMMAND zrlc inspect --profile minimal "${CMAKE_SOURCE_DIR}/Examples/Spec/01_gate_with_bypass.zrl")
+    add_test(NAME ZenRenderLangCliInspectSpec01 COMMAND zrlc inspect --profile minimal "${PROJECT_SOURCE_DIR}/Examples/Spec/01_gate_with_bypass.zrl")
     set_tests_properties(ZenRenderLangCliInspectSpec01 PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "Kind: Feature Graph")
 
-    add_test(NAME ZenRenderLangCliCheckSpec02 COMMAND zrlc check --syntax-only "${CMAKE_SOURCE_DIR}/Examples/Spec/02_reused_subgraph.zrl")
+    add_test(NAME ZenRenderLangCliCheckSpec02 COMMAND zrlc check --syntax-only "${PROJECT_SOURCE_DIR}/Examples/Spec/02_reused_subgraph.zrl")
     set_tests_properties(ZenRenderLangCliCheckSpec02 PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "syntax-only check passed")
 
-    add_test(NAME ZenRenderLangCliCheckSpec03 COMMAND zrlc check --syntax-only "${CMAKE_SOURCE_DIR}/Examples/Spec/03_typed_gi_bundle.zrl")
+    add_test(NAME ZenRenderLangCliCheckSpec03 COMMAND zrlc check --syntax-only "${PROJECT_SOURCE_DIR}/Examples/Spec/03_typed_gi_bundle.zrl")
     set_tests_properties(ZenRenderLangCliCheckSpec03 PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "syntax-only check passed")
 
-    add_test(NAME ZenRenderLangCliCheckSpec04SyntaxOnly COMMAND zrlc check --syntax-only "${CMAKE_SOURCE_DIR}/Examples/Spec/04_two_pass_effect.zrl")
+    add_test(NAME ZenRenderLangCliCheckSpec04SyntaxOnly COMMAND zrlc check --syntax-only "${PROJECT_SOURCE_DIR}/Examples/Spec/04_two_pass_effect.zrl")
     set_tests_properties(ZenRenderLangCliCheckSpec04SyntaxOnly PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "syntax-only check passed")
 
-    add_test(NAME ZenRenderLangCliCheckSpec04RasterProfile COMMAND zrlc check --profile raster "${CMAKE_SOURCE_DIR}/Examples/Spec/04_two_pass_effect.zrl")
+    add_test(NAME ZenRenderLangCliCheckSpec04RasterProfile COMMAND zrlc check --profile raster "${PROJECT_SOURCE_DIR}/Examples/Spec/04_two_pass_effect.zrl")
     set_tests_properties(ZenRenderLangCliCheckSpec04RasterProfile PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "full check passed for pipeline 'TwoPassDemo' with profile 'raster'")
 
-    add_test(NAME ZenRenderLangCliCheckPresentationOffscreen COMMAND zrlc check --profile raster "${CMAKE_SOURCE_DIR}/Examples/RasterHost/PresentationOffscreen.zrl")
+    add_test(NAME ZenRenderLangCliCheckPresentationOffscreen COMMAND zrlc check --profile raster "${PROJECT_SOURCE_DIR}/Examples/RasterHost/PresentationOffscreen.zrl")
     set_tests_properties(ZenRenderLangCliCheckPresentationOffscreen PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "full check passed for pipeline 'PresentationOffscreen' with profile 'raster'")
 
-    add_test(NAME ZenRenderLangCliInspectPresentationOffscreen COMMAND zrlc inspect --profile raster "${CMAKE_SOURCE_DIR}/Examples/RasterHost/PresentationOffscreen.zrl")
+    add_test(NAME ZenRenderLangCliInspectPresentationOffscreen COMMAND zrlc inspect --profile raster "${PROJECT_SOURCE_DIR}/Examples/RasterHost/PresentationOffscreen.zrl")
     set_tests_properties(ZenRenderLangCliInspectPresentationOffscreen PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "Required programs \\(2\\):")
 
-    add_test(NAME ZenRenderLangCliCheckMixedComputeRaster COMMAND zrlc check --profile raster "${CMAKE_SOURCE_DIR}/Examples/RasterHost/MixedComputeRaster.zrl")
+    add_test(NAME ZenRenderLangCliCheckMixedComputeRaster COMMAND zrlc check --profile raster "${PROJECT_SOURCE_DIR}/Examples/RasterHost/MixedComputeRaster.zrl")
     set_tests_properties(ZenRenderLangCliCheckMixedComputeRaster PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "full check passed for pipeline 'MixedComputeRaster' with profile 'raster'")
 
-    add_test(NAME ZenRenderLangCliInspectMixedComputeRaster COMMAND zrlc inspect --profile raster "${CMAKE_SOURCE_DIR}/Examples/RasterHost/MixedComputeRaster.zrl")
+    add_test(NAME ZenRenderLangCliInspectMixedComputeRaster COMMAND zrlc inspect --profile raster "${PROJECT_SOURCE_DIR}/Examples/RasterHost/MixedComputeRaster.zrl")
     set_tests_properties(ZenRenderLangCliInspectMixedComputeRaster PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "Authored features \\(2\\):")
 
-    add_test(NAME ZenRenderLangCliCheckUnusedTransientCulled COMMAND zrlc check --profile raster "${CMAKE_SOURCE_DIR}/Examples/RasterHost/UnusedTransientCulled.zrl")
+    add_test(NAME ZenRenderLangCliCheckUnusedTransientCulled COMMAND zrlc check --profile raster "${PROJECT_SOURCE_DIR}/Examples/RasterHost/UnusedTransientCulled.zrl")
     set_tests_properties(ZenRenderLangCliCheckUnusedTransientCulled PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "full check passed for pipeline 'UnusedTransientCulled' with profile 'raster'")
 
-    add_test(NAME ZenRenderLangCliCheckComputeReadback COMMAND zrlc check --profile compute "${CMAKE_SOURCE_DIR}/Examples/ComputeHost/ComputeReadback.zrl")
+    add_test(NAME ZenRenderLangCliCheckComputeReadback COMMAND zrlc check --profile compute "${PROJECT_SOURCE_DIR}/Examples/ComputeHost/ComputeReadback.zrl")
     set_tests_properties(ZenRenderLangCliCheckComputeReadback PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "full check passed for pipeline 'ComputeReadback' with profile 'compute'")
 
-    add_test(NAME ZenRenderLangCliInspectComputeReadback COMMAND zrlc inspect --profile compute "${CMAKE_SOURCE_DIR}/Examples/ComputeHost/ComputeReadback.zrl")
+    add_test(NAME ZenRenderLangCliInspectComputeReadback COMMAND zrlc inspect --profile compute "${PROJECT_SOURCE_DIR}/Examples/ComputeHost/ComputeReadback.zrl")
     set_tests_properties(ZenRenderLangCliInspectComputeReadback PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "Required programs \\(1\\):")
 
-    add_test(NAME ZenRenderLangCliCheckTemporalAccum COMMAND zrlc check --profile temporal "${CMAKE_SOURCE_DIR}/Examples/TemporalHost/TemporalAccum.zrl")
+    add_test(NAME ZenRenderLangCliCheckTemporalAccum COMMAND zrlc check --profile temporal "${PROJECT_SOURCE_DIR}/Examples/TemporalHost/TemporalAccum.zrl")
     set_tests_properties(ZenRenderLangCliCheckTemporalAccum PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "full check passed for pipeline 'TemporalAccumDemo' with profile 'temporal'")
 
-    add_test(NAME ZenRenderLangCliInspectTemporalAccum COMMAND zrlc inspect --profile temporal "${CMAKE_SOURCE_DIR}/Examples/TemporalHost/TemporalAccum.zrl")
+    add_test(NAME ZenRenderLangCliInspectTemporalAccum COMMAND zrlc inspect --profile temporal "${PROJECT_SOURCE_DIR}/Examples/TemporalHost/TemporalAccum.zrl")
     set_tests_properties(ZenRenderLangCliInspectTemporalAccum PROPERTIES
         LABELS unit
         PASS_REGULAR_EXPRESSION "Required programs \\(2\\):")
@@ -187,8 +187,8 @@ if(ZRL_BUILD_STOCK_PROFILE)
     add_executable(ZenRenderLangStockProfileTests StockProfileCheckTests.cpp)
     target_link_libraries(ZenRenderLangStockProfileTests PRIVATE ZenRenderLang::Compiler ZenRender::RenderCore)
     target_compile_definitions(ZenRenderLangStockProfileTests PRIVATE
-        ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-        ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
+        ZRL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+        ZRL_TEST_TMP_DIR="${PROJECT_BINARY_DIR}/zrl_test_tmp")
     if(MSVC)
         target_compile_options(ZenRenderLangStockProfileTests PRIVATE /W4 /permissive- /utf-8)
     else()
@@ -199,19 +199,19 @@ if(ZRL_BUILD_STOCK_PROFILE)
 
     if(TARGET zrlc)
         add_test(NAME ZenRenderLangCliCheckStockFlat
-            COMMAND zrlc check --profile stock "${CMAKE_SOURCE_DIR}/Examples/Stock/StockScene.zrl")
+            COMMAND zrlc check --profile stock "${PROJECT_SOURCE_DIR}/Examples/Stock/StockScene.zrl")
         set_tests_properties(ZenRenderLangCliCheckStockFlat PROPERTIES
             LABELS unit
             PASS_REGULAR_EXPRESSION "full check passed for pipeline 'StockScene' with profile 'stock'")
 
         add_test(NAME ZenRenderLangCliCheckStockGroupedGI
-            COMMAND zrlc check --profile stock "${CMAKE_SOURCE_DIR}/Examples/Stock/StockSceneGroupedGI.zrl")
+            COMMAND zrlc check --profile stock "${PROJECT_SOURCE_DIR}/Examples/Stock/StockSceneGroupedGI.zrl")
         set_tests_properties(ZenRenderLangCliCheckStockGroupedGI PROPERTIES
             LABELS unit
             PASS_REGULAR_EXPRESSION "full check passed for pipeline 'StockSceneGroupedGI' with profile 'stock'")
 
         add_test(NAME ZenRenderLangCliInspectStockGroupedGI
-            COMMAND zrlc inspect --profile stock "${CMAKE_SOURCE_DIR}/Examples/Stock/StockSceneGroupedGI.zrl")
+            COMMAND zrlc inspect --profile stock "${PROJECT_SOURCE_DIR}/Examples/Stock/StockSceneGroupedGI.zrl")
         set_tests_properties(ZenRenderLangCliInspectStockGroupedGI PROPERTIES
             LABELS unit
             PASS_REGULAR_EXPRESSION "Subgraphs \\(1\\):")
@@ -225,8 +225,8 @@ if(ZRL_BUILD_GPU_TESTS)
     add_executable(ZenRenderLangTwoViewsGpuTests TwoViewsGpuTests.cpp)
     target_link_libraries(ZenRenderLangTwoViewsGpuTests PRIVATE ZenRenderLang::Compiler ZenRenderLangHostProfiles ZenRHI::Vulkan)
     target_compile_definitions(ZenRenderLangTwoViewsGpuTests PRIVATE
-        ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-        ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp")
+        ZRL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+        ZRL_TEST_TMP_DIR="${PROJECT_BINARY_DIR}/zrl_test_tmp")
     if(MSVC)
         target_compile_options(ZenRenderLangTwoViewsGpuTests PRIVATE /W4 /permissive- /utf-8)
     else()
@@ -246,8 +246,8 @@ if(ZRL_BUILD_GPU_TESTS)
         add_dependencies(ZenRenderLangComputeTransferGpuTests ZenRenderLangComputeShaders ZenRenderLangComputeHost)
         target_link_libraries(ZenRenderLangComputeTransferGpuTests PRIVATE ZenRenderLang::Compiler ZenRender::Features ZenRHI::Vulkan)
         target_compile_definitions(ZenRenderLangComputeTransferGpuTests PRIVATE
-            ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-            ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp"
+            ZRL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+            ZRL_TEST_TMP_DIR="${PROJECT_BINARY_DIR}/zrl_test_tmp"
             ZRL_COMPUTE_SHADER_DIR="${ZRL_COMPUTE_SHADER_DIR}"
             ZRL_COMPUTE_HOST_PATH="$<TARGET_FILE:ZenRenderLangComputeHost>")
         if(MSVC)
@@ -270,8 +270,8 @@ if(ZRL_BUILD_GPU_TESTS)
         add_dependencies(ZenRenderLangRasterMixedGpuTests ZenRenderLangRasterShaders ZenRenderLangRasterHost)
         target_link_libraries(ZenRenderLangRasterMixedGpuTests PRIVATE ZenRenderLang::Compiler ZenRender::Features ZenRHI::Vulkan)
         target_compile_definitions(ZenRenderLangRasterMixedGpuTests PRIVATE
-            ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-            ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp"
+            ZRL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+            ZRL_TEST_TMP_DIR="${PROJECT_BINARY_DIR}/zrl_test_tmp"
             ZRL_RASTER_SHADER_DIR="${ZRL_RASTER_SHADER_DIR}"
             ZRL_RASTER_HOST_PATH="$<TARGET_FILE:ZenRenderLangRasterHost>")
         if(MSVC)
@@ -294,8 +294,8 @@ if(ZRL_BUILD_GPU_TESTS)
         add_dependencies(ZenRenderLangTemporalGpuTests ZenRenderLangTemporalShaders)
         target_link_libraries(ZenRenderLangTemporalGpuTests PRIVATE ZenRenderLang::Compiler ZenRender::Features ZenRHI::Vulkan)
         target_compile_definitions(ZenRenderLangTemporalGpuTests PRIVATE
-            ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-            ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp"
+            ZRL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+            ZRL_TEST_TMP_DIR="${PROJECT_BINARY_DIR}/zrl_test_tmp"
             ZRL_TEMPORAL_SHADER_DIR="${ZRL_TEMPORAL_SHADER_DIR}")
         if(MSVC)
             target_compile_options(ZenRenderLangTemporalGpuTests PRIVATE /W4 /permissive- /utf-8)
@@ -319,8 +319,8 @@ if(ZRL_BUILD_GPU_TESTS)
         zen_render_compile_shaders(ZenRenderLangStockShaders "${zrl_stock_shaders}")
         add_dependencies(ZenRenderLangStockSceneGpuTests ZenRenderLangStockShaders)
         target_compile_definitions(ZenRenderLangStockSceneGpuTests PRIVATE
-            ZRL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-            ZRL_TEST_TMP_DIR="${CMAKE_BINARY_DIR}/zrl_test_tmp"
+            ZRL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+            ZRL_TEST_TMP_DIR="${PROJECT_BINARY_DIR}/zrl_test_tmp"
             ZRL_STOCK_SHADER_DIR="${zrl_stock_shaders}")
         if(MSVC)
             target_compile_options(ZenRenderLangStockSceneGpuTests PRIVATE /W4 /permissive- /utf-8)

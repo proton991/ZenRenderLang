@@ -1,10 +1,10 @@
 # ZenRenderLang implementation and review plan
 
-**15 December 2026 · Proposed v1 · Planning only**
+**15 December 2026 · v1 implementation and acceptance record**
 
 Build **Zen Rendering Language (ZRL)** in a separate local repository at `E:/Dev/ZenRenderLang`. A developer should be able to compose a renderer, then implement a new multi-pass rendering feature in a `.zrl` file using existing shader programs. They should be able to run both with the public ZenRender API, without modifying ZenEngine or writing a C++ class for each new feature.
 
-The user chose the name, the separate local repository and both authoring capabilities. Shader programming remains in existing shader languages. The design choices below are proposed defaults for implementation and review. No repository, compiler or integration is implied by this plan.
+The user chose the name, the separate local repository and both authoring capabilities. Shader programming remains in existing shader languages. The original plan is preserved outside this checkout. See [Review.md](Review.md) for the decisions, evidence and scope of acceptance, and [Handoff.md](Handoff.md) for the build and verification commands.
 
 ## 1. What counts as finished
 
@@ -202,9 +202,9 @@ Execute in order. Each milestone is a reviewable change. Commit or otherwise ide
 
 ### M8 · Independent acceptance and handoff
 
-- [ ] Rebuild the agreed release configuration from an empty build directory. Run the verification matrix below. Resolve defects, rerun affected tests and record any unsupported hardware cases honestly.
-- [ ] Give the manager a new small effect to author from the public guide using existing shaders. Require no changes to the language implementation, demo dispatch logic or application binary.
-- [ ] Record dependency revisions, local changes, exact commands, results, differences, remaining limitations and a reproducible handoff. Verify the working tree and changed paths against M0.
+- [x] Rebuild the agreed release configuration from an empty build directory. Run the verification matrix below. Resolve defects, rerun affected tests and record any unsupported hardware cases honestly.
+- [x] Give the manager a new small effect to author from the public guide using existing shaders. Require no changes to the language implementation, demo dispatch logic or application binary.
+- [x] Record dependency revisions, local changes, exact commands, results, differences, remaining limitations and a reproducible handoff. Verify the working tree and changed paths against M0.
 
 **Review gate** — The manager reruns the representative CPU, GPU and installed-consumer cases, checks failures as well as successful output and signs off each demonstration in section 1. An unverified required case stays open.
 

@@ -1,0 +1,9 @@
+# Preserve LF line endings for ZRL sources and shader fixtures even when
+# core.autocrlf=true on Windows (stock tests splice exact multiline .zrl blocks).
+*.zrl text eol=lf
+*.comp text eol=lf
+*.vert text eol=lf
+*.frag text eol=lf
+*.glsl text eol=lf
+*.spv binary
+*.zenpipeline binary

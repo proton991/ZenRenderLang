@@ -10,7 +10,7 @@ option(ZRL_BUILD_CLI "Build the zrlc command-line compiler driver" ON)
 option(ZRL_BUILD_TESTS "Build ZenRenderLang tests" ${PROJECT_IS_TOP_LEVEL})
 option(ZRL_BUILD_EXAMPLES "Build ZenRenderLang examples" ${PROJECT_IS_TOP_LEVEL})
 option(ZRL_BUILD_STOCK_PROFILE "Enable optional ZenRender::RenderCore validation client" OFF)
-option(ZRL_BUILD_GPU_TESTS "Enable GPU test targets (active starting M2)" OFF)
+option(ZRL_BUILD_GPU_TESTS "Enable GPU test targets" OFF)
 option(ZRL_INSTALL "Install ZenRenderLang and its CMake package" ${PROJECT_IS_TOP_LEVEL})
 
 set(ZEN_RENDER_SOURCE_DIR "" CACHE PATH "Path to local read-only ZenRender source checkout")
@@ -112,6 +112,10 @@ else()
     target_compile_options(ZenRenderLangCompiler PRIVATE -Wall -Wextra)
 endif()
 
+if(ZRL_BUILD_TESTS)
+    enable_testing()
+endif()
+
 if(ZRL_BUILD_CLI OR ZRL_BUILD_TESTS)
     add_subdirectory(Tools)
 endif()
@@ -126,7 +130,6 @@ if(ZRL_BUILD_EXAMPLES)
 endif()
 
 if(ZRL_BUILD_TESTS)
-    enable_testing()
     add_subdirectory(Tests)
 endif()
 
@@ -138,7 +141,6 @@ if(ZRL_INSTALL)
     endif()
     install(DIRECTORY Include/ZenRenderLang DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
     install(FILES
-        README.md
         Docs/LanguageSpec.md
         Docs/UsageGuide.md
         DESTINATION "${CMAKE_INSTALL_DOCDIR}")

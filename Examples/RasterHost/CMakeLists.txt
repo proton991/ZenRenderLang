@@ -6,7 +6,7 @@ file(MAKE_DIRECTORY "${ZRL_RASTER_SHADER_OUT_DIR}")
 set(ZRL_FULLSCREEN_VERT_SRC "${ZEN_RENDER_SOURCE_DIR}/Example/Fullscreen.vert")
 set(ZRL_GRADIENT_FRAG_SRC "${ZEN_RENDER_SOURCE_DIR}/Example/Gradient.frag")
 set(ZRL_COMPOSITE_FRAG_SRC "${ZEN_RENDER_SOURCE_DIR}/Example/Composite.frag")
-set(ZRL_FILL_IMAGE_COMP_SRC "${CMAKE_SOURCE_DIR}/Examples/ComputeHost/Shaders/FillImageGuarded.comp")
+set(ZRL_FILL_IMAGE_COMP_SRC "${PROJECT_SOURCE_DIR}/Examples/ComputeHost/Shaders/FillImageGuarded.comp")
 
 foreach(req_shader IN ITEMS
     "${ZRL_FULLSCREEN_VERT_SRC}"

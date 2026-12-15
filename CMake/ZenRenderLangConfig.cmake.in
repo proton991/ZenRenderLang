@@ -3,7 +3,7 @@
 include(CMakeFindDependencyMacro)
 
 # Save this package's prefix before find_dependency() calls, because on CMake < 3.30
-# nested package configs re-run @PACKAGE_INIT@ and overwrite PACKAGE_PREFIX_DIR.
+# nested package configs re-run PACKAGE_INIT and overwrite PACKAGE_PREFIX_DIR.
 set(_zrl_package_prefix "${PACKAGE_PREFIX_DIR}")
 
 set(ZenRenderLang_INCLUDE_DIR "${_zrl_package_prefix}/@CMAKE_INSTALL_INCLUDEDIR@")

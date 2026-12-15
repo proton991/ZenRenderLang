@@ -1,0 +1,103 @@
+// Run with --elements 197 --flag 1 --verify-offset 125 or --flag 0 --verify-offset 40.
+// Both paths copy only the final result to the host. No padding at the end of the buffer.
+feature Sequence
+{
+    input count: uint32;
+    output words: buffer;
+    allow_culling;
+
+    transient initial: buffer
+    {
+        size: count * 4;
+        usage: [StorageBuffer];
+    };
+    version generated = next(initial);
+
+    pass Generate: compute
+    {
+        program: "WritePatternGuarded";
+        allow_culling;
+        bind storage_buffer("Pattern") = generated full_write;
+        bind value("Params") = count;
+        dispatch(ceil_div(count, 64), 1, 1) workgroup(64, 1, 1);
+    }
+    output words = generated;
+}
+
+feature OffsetWords
+{
+    input source: buffer;
+    input count: uint32;
+    setting amount: uint32 = 0 range 0 .. 1024;
+    output words: buffer;
+    allow_culling;
+
+    // Either instance may be the last producer when the second offset is bypassed.
+    transient shifted: buffer
+    {
+        size: count * 4;
+        usage: [StorageBuffer, TransferSrcBuffer];
+    };
+    version added = next(shifted);
+
+    pass Add: compute
+    {
+        program: "AddOffsetGuarded";
+        allow_culling;
+        bind storage_buffer("InputPattern") = source;
+        bind storage_buffer("OutputPattern") = added full_write;
+        bind value("Params") = count;
+        bind value("OffsetParams") = setting.amount;
+        dispatch(ceil_div(count, 64), 1, 1) workgroup(64, 1, 1);
+    }
+    output words = added;
+}
+
+feature StoreWords
+{
+    input source: buffer;
+    input count: uint32;
+    input target: ReadbackBuffer;
+    output words: buffer;
+
+    import destination = buffer(target, contents: undefined);
+    version copied = next(destination);
+
+    pass Readback: transfer
+    {
+        copy_buffer(source -> copied, src_offset: 0, dst_offset: 0, size: count * 4);
+    }
+    output words = copied;
+}
+
+pipeline DoubleOffset
+{
+    input count: uint32;
+    input secondEnabled: bool;
+    input readback: ReadbackBuffer;
+
+    step Seed: Sequence
+    {
+        count = count;
+    }
+    step First: OffsetWords
+    {
+        count = count;
+        source = Seed.words;
+        setting amount = 40;
+    }
+    step Second: OffsetWords when secondEnabled
+    {
+        count = count;
+        source = First.words;
+        setting amount = 85;
+        bypass { words = First.words; }
+    }
+    step Save: StoreWords
+    {
+        count = count;
+        source = Second.words;
+        target = readback;
+    }
+    result Save.words;
+}

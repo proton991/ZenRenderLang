@@ -1,8 +1,8 @@
 {
     "version": 6,
     "cmakeMinimumRequired": {
-        "major": 3,
-        "minor": 24,
+        "major": 4,
+        "minor": 2,
         "patch": 0
     },
     "configurePresets": [
@@ -44,7 +44,7 @@
         {
             "name": "zrl-validation",
             "displayName": "ZRL Full Validation (VS 18 2026 x64)",
-            "description": "Compiler, CLI, examples, optional RenderCore stock profile checks, and future GPU tests.",
+            "description": "Compiler, CLI, examples, optional RenderCore stock profile checks, and GPU tests.",
             "inherits": "zrl-base-vs18",
             "cacheVariables": {
                 "ZRL_BUILD_STOCK_PROFILE": "ON",
