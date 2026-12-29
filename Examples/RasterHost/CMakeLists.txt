@@ -37,9 +37,12 @@ zrl_compile_raster_shader("${ZRL_FILL_IMAGE_COMP_SRC}" "FillImageGuarded.comp")
 
 add_custom_target(ZenRenderLangRasterShaders DEPENDS ${ZRL_RASTER_SPV_OUTPUTS})
 
-add_executable(ZenRenderLangRasterHost Main.cpp)
+add_executable(ZenRenderLangRasterHost Main.cpp VisualOutput.cpp VisualOutput.h)
 add_dependencies(ZenRenderLangRasterHost ZenRenderLangRasterShaders)
 target_link_libraries(ZenRenderLangRasterHost PRIVATE ZenRenderLang::Compiler ZenRender::Features ZenRHI::Vulkan)
+if(WIN32)
+    target_link_libraries(ZenRenderLangRasterHost PRIVATE user32 gdi32 ole32 windowscodecs)
+endif()
 target_compile_definitions(ZenRenderLangRasterHost PRIVATE
     ZRL_RASTER_SHADER_DIR="${ZRL_RASTER_SHADER_OUT_DIR}")
 

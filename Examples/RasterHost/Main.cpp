@@ -1,3 +1,4 @@
+#include "VisualOutput.h"
 #include "ZenRenderLang/Compiler.h"
 #include <ZenRender/Features/CopyTexture.h>
 #include <ZenRender/RDG/RDGDebugSnapshot.h>
@@ -16,10 +17,18 @@ using namespace zen::rc;
 using Image  = RHIResourcePtr<RHITexture>;
 using Buffer = RHIResourcePtr<RHIBuffer>;
 
+enum class PreviewMode : uint8_t
+{
+    eAuto,
+    eShow,
+    eNoShow
+};
+
 struct HostArgs
 {
     std::string             zrlPath;
     std::string             entryPipeline;
+    std::string             outputPath;
     HeapVector<std::string> importRoots;
     uint32_t                width{53u};
     uint32_t                height{37u};
@@ -28,13 +37,24 @@ struct HostArgs
     RHIExecutionMode        mode{RHIExecutionMode::eThreaded};
     bool                    asyncOn{true};
     bool                    expectFail{false};
+    PreviewMode             previewMode{PreviewMode::eAuto};
 };
 
 void PrintUsage()
 {
     std::fprintf(stderr, "Usage: ZenRenderLangRasterHost <path.zrl> [--entry <pipeline>] [-I <dir>]...\n"
                          "       [--width <W>] [--height <H>] [--bias <N>] [--flag <0|1>]\n"
-                         "       [--inline | --threaded] [--async on | off] [--expect-fail]\n");
+                         "       [--inline | --threaded] [--async on | off] [--expect-fail]\n"
+                         "       [--show | --no-show] [--output <file.png>]\n"
+                         "\n"
+                         "Visual output (Windows):\n"
+                         "  Default: opens a preview window when stdout is an interactive console\n"
+                         "           (disabled automatically when stdout is redirected, or with\n"
+                         "           --expect-fail, --no-show, or --output).\n"
+                         "  --show              Force preview window (overrides redirected stdout/--output).\n"
+                         "  --no-show           Disable preview window.\n"
+                         "  --output <file.png> Write rendered RGBA8 target(s) as PNG\n"
+                         "                      (first target -> file.png, additional -> file-1.png, ...).\n");
 }
 
 bool ParseUInt32Arg(std::string_view text, uint32_t& outVal)
@@ -64,8 +84,10 @@ bool ParseUInt32Arg(std::string_view text, uint32_t& outVal)
 
 bool ParseArgs(int argc, char** argv, HostArgs& out)
 {
-    bool ok = true;
-    out     = HostArgs{};
+    bool ok        = true;
+    bool hasShow   = false;
+    bool hasNoShow = false;
+    out            = HostArgs{};
     for (int i = 1; ok && i < argc; ++i)
     {
         const std::string_view arg(argv[i]);
@@ -140,6 +162,42 @@ bool ParseArgs(int argc, char** argv, HostArgs& out)
         {
             out.expectFail = true;
         }
+        else if (arg == "--show")
+        {
+            if (!zen::zrl::raster_host::IsVisualOutputSupported())
+            {
+                std::fprintf(stderr, "--show is only supported on Windows.\n");
+                ok = false;
+            }
+            else
+            {
+                hasShow         = true;
+                out.previewMode = PreviewMode::eShow;
+            }
+        }
+        else if (arg == "--no-show")
+        {
+            hasNoShow       = true;
+            out.previewMode = PreviewMode::eNoShow;
+        }
+        else if (arg == "--output" && i + 1 < argc)
+        {
+            ++i;
+            if (!zen::zrl::raster_host::IsVisualOutputSupported())
+            {
+                std::fprintf(stderr, "--output is only supported on Windows.\n");
+                ok = false;
+            }
+            else
+            {
+                out.outputPath = argv[i];
+                if (out.outputPath.empty())
+                {
+                    std::fprintf(stderr, "--output requires a non-empty .png file path.\n");
+                    ok = false;
+                }
+            }
+        }
         else if (!arg.empty() && arg[0] == '-')
         {
             ok = false;
@@ -153,9 +211,33 @@ bool ParseArgs(int argc, char** argv, HostArgs& out)
             ok = false;
         }
     }
-    if (out.zrlPath.empty())
+    if (ok && hasShow && hasNoShow)
+    {
+        std::fprintf(stderr, "Conflicting options: --show and --no-show cannot both be specified.\n");
+        ok = false;
+    }
+    if (ok && out.zrlPath.empty())
     {
         ok = false;
+    }
+    if (ok)
+    {
+        uint32_t stride = 0u;
+        uint32_t bytes  = 0u;
+        if (!zen::zrl::raster_host::ValidateImageByteSize(out.width, out.height, stride, bytes))
+        {
+            std::fprintf(stderr, "Invalid target extent %ux%u (exceeds RGBA8 readback limits).\n", out.width, out.height);
+            ok = false;
+        }
+    }
+    if (ok && !out.outputPath.empty())
+    {
+        std::string pathErr;
+        if (!zen::zrl::raster_host::ValidatePngOutputPath(out.outputPath, out.zrlPath, pathErr))
+        {
+            std::fprintf(stderr, "%s\n", pathErr.c_str());
+            ok = false;
+        }
     }
     return ok;
 }
@@ -253,75 +335,112 @@ bool ReadbackAndHashRgba8(RHICommandListExecutor& executor,
                           uint32_t                width,
                           uint32_t                height,
                           RHITextureUsage         currentUsage,
-                          uint64_t&               outHash)
+                          uint64_t&               outHash,
+                          HeapVector<uint8_t>*    outRgbaPixels)
 {
-    bool ok              = false;
-    outHash              = 0u;
-    const uint64_t bytes = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 4u;
-
-    RHIBufferCreateInfo stagingDesc{};
-    stagingDesc.allocateType = RHIBufferAllocateType::eCPURead;
-    stagingDesc.size         = bytes;
-    stagingDesc.usageFlags.SetFlag(RHIBufferUsageFlagBits::eTransferDstBuffer);
-    const Buffer staging = Buffer::Adopt(executor.CreateBuffer(stagingDesc));
-
-    if (texture != nullptr && staging)
+    bool     ok     = false;
+    uint32_t stride = 0u;
+    uint32_t bytes  = 0u;
+    outHash         = 0u;
+    if (outRgbaPixels != nullptr)
     {
-        IRHICommandContext* cmdCtx = executor.GetCommandContext(RHICommandContextType::eGraphics);
-        RHICommandListPtr   list(RHICommandList::Create(cmdCtx));
-        if (list)
+        outRgbaPixels->clear();
+    }
+
+    if (texture != nullptr && zen::zrl::raster_host::ValidateImageByteSize(width, height, stride, bytes))
+    {
+        RHIBufferCreateInfo stagingDesc{};
+        stagingDesc.allocateType = RHIBufferAllocateType::eCPURead;
+        stagingDesc.size         = static_cast<uint64_t>(bytes);
+        stagingDesc.usageFlags.SetFlag(RHIBufferUsageFlagBits::eTransferDstBuffer);
+        const Buffer staging = Buffer::Adopt(executor.CreateBuffer(stagingDesc));
+
+        if (staging)
         {
-            RHITextureTransition toSrc{};
-            toSrc.pTexture         = texture;
-            toSrc.oldUsage         = currentUsage;
-            toSrc.newUsage         = RHITextureUsage::eTransferSrc;
-            toSrc.oldAccessMode    = RHIAccessMode::eReadWrite;
-            toSrc.newAccessMode    = RHIAccessMode::eRead;
-            toSrc.subResourceRange = RHITextureSubresourceRange::Color();
-            list->AddTransitions(RHIFlags<RHIPipelineStageFlagBits>(RHIPipelineStageFlagBits::eAllCommands),
-                                 RHIFlags<RHIPipelineStageFlagBits>(RHIPipelineStageFlagBits::eTransfer), {}, {},
-                                 std::span<RHITextureTransition>(&toSrc, 1));
-
-            RHIBufferTextureCopyRegion region{};
-            region.bufferOffset = 0u;
-            region.textureSubresources.aspect.SetFlag(RHITextureAspectFlagBits::eColor);
-            region.textureOffset = {0, 0, 0};
-            region.textureSize   = {static_cast<int32_t>(width), static_cast<int32_t>(height), 1};
-            list->CopyTextureToBuffer(texture, staging.Get(), std::span<RHIBufferTextureCopyRegion>(&region, 1));
-
-            const RHICommandContextType queue = RHICommandContextType::eGraphics;
-            RHISubmissionStatePtr       state =
-                MakeRefCountPtr<RHISubmissionState>(std::span<const RHICommandContextType>(&queue, 1));
-            RHISubmissionGroup group{};
-            group.commands              = list.get();
-            const RHIBatchResult batch  = executor.SubmitGroups(std::span<const RHISubmissionGroup>(&group, 1), state);
-            const uint64_t       serial = batch.requiredSerials.Get(RHICommandContextType::eGraphics);
-            if (batch.submission == RHISubmissionResult::eSuccess
-                && static_cast<bool>(executor.WaitForCompletion(RHICommandContextType::eGraphics, serial)))
+            IRHICommandContext* cmdCtx = executor.GetCommandContext(RHICommandContextType::eGraphics);
+            RHICommandListPtr   list(RHICommandList::Create(cmdCtx));
+            if (list)
             {
-                const uint8_t* mapped = staging->Map();
-                if (mapped != nullptr)
+                RHITextureTransition toSrc{};
+                toSrc.pTexture         = texture;
+                toSrc.oldUsage         = currentUsage;
+                toSrc.newUsage         = RHITextureUsage::eTransferSrc;
+                toSrc.oldAccessMode    = RHIAccessMode::eReadWrite;
+                toSrc.newAccessMode    = RHIAccessMode::eRead;
+                toSrc.subResourceRange = RHITextureSubresourceRange::Color();
+                list->AddTransitions(RHIFlags<RHIPipelineStageFlagBits>(RHIPipelineStageFlagBits::eAllCommands),
+                                     RHIFlags<RHIPipelineStageFlagBits>(RHIPipelineStageFlagBits::eTransfer), {}, {},
+                                     std::span<RHITextureTransition>(&toSrc, 1));
+
+                RHIBufferTextureCopyRegion region{};
+                region.bufferOffset = 0u;
+                region.textureSubresources.aspect.SetFlag(RHITextureAspectFlagBits::eColor);
+                region.textureOffset = {0, 0, 0};
+                region.textureSize   = {static_cast<int32_t>(width), static_cast<int32_t>(height), 1};
+                list->CopyTextureToBuffer(texture, staging.Get(), std::span<RHIBufferTextureCopyRegion>(&region, 1));
+
+                const RHICommandContextType queue = RHICommandContextType::eGraphics;
+                RHISubmissionStatePtr       state =
+                    MakeRefCountPtr<RHISubmissionState>(std::span<const RHICommandContextType>(&queue, 1));
+                RHISubmissionGroup group{};
+                group.commands              = list.get();
+                const RHIBatchResult batch  = executor.SubmitGroups(std::span<const RHISubmissionGroup>(&group, 1), state);
+                const uint64_t       serial = batch.requiredSerials.Get(RHICommandContextType::eGraphics);
+                if (batch.submission == RHISubmissionResult::eSuccess
+                    && static_cast<bool>(executor.WaitForCompletion(RHICommandContextType::eGraphics, serial)))
                 {
-                    uint64_t fnv = 14695981039346656037ull;
-                    for (uint64_t i = 0u; i < bytes; ++i)
+                    const uint8_t* mapped = staging->Map();
+                    if (mapped != nullptr)
                     {
-                        fnv ^= static_cast<uint64_t>(mapped[i]);
-                        fnv *= 1099511628211ull;
+                        uint64_t fnv = 14695981039346656037ull;
+                        for (uint32_t i = 0u; i < bytes; ++i)
+                        {
+                            fnv ^= static_cast<uint64_t>(mapped[i]);
+                            fnv *= 1099511628211ull;
+                        }
+                        if (outRgbaPixels != nullptr)
+                        {
+                            outRgbaPixels->resize(static_cast<size_t>(bytes));
+                            std::memcpy(outRgbaPixels->data(), mapped, static_cast<size_t>(bytes));
+                        }
+                        staging->Unmap();
+                        outHash = fnv;
+                        ok      = true;
                     }
-                    staging->Unmap();
-                    outHash = fnv;
-                    ok      = true;
                 }
+                context.InvalidateExternalState(texture);
             }
-            context.InvalidateExternalState(texture);
         }
     }
     return ok;
 }
 
-bool RunFixedHost(const HostArgs& args)
+bool ShouldShowPreview(const HostArgs& args)
+{
+    bool show = false;
+    if (zen::zrl::raster_host::IsVisualOutputSupported() && !args.expectFail)
+    {
+        if (args.previewMode == PreviewMode::eShow)
+        {
+            show = true;
+        }
+        else if (args.previewMode == PreviewMode::eAuto && args.outputPath.empty()
+                 && zen::zrl::raster_host::IsInteractiveStdout())
+        {
+            show = true;
+        }
+    }
+    return show;
+}
+
+bool ExecuteGpuPipeline(const HostArgs&                                  args,
+                        bool                                             retainPixels,
+                        std::string&                                     outPipelineName,
+                        HeapVector<zen::zrl::raster_host::VisualTarget>& outTargets)
 {
     bool ok = false;
+    outPipelineName.clear();
+    outTargets.clear();
 
     RHIDeviceDesc deviceDesc;
     deviceDesc.SetValidationMode(RHIValidationMode::eRequested);
@@ -458,6 +577,7 @@ bool RunFixedHost(const HostArgs& args)
 
                 if (compiled.Succeeded())
                 {
+                    outPipelineName = compiled.entryPipelineName;
                     std::printf("[Compile] pipeline=%s authoredFeatures=%zu programs=%zu\n", compiled.entryPipelineName.c_str(),
                                 compiled.authoredFeatures.size(), compiled.requiredPrograms.size());
 
@@ -556,16 +676,30 @@ bool RunFixedHost(const HostArgs& args)
                                             capture.dependencies.size());
 
                                 ok = true;
+                                if (retainPixels)
+                                {
+                                    outTargets.reserve(ownedTargets.size());
+                                }
                                 for (size_t t = 0u; ok && t < ownedTargets.size(); ++t)
                                 {
-                                    uint64_t              hash       = 0u;
-                                    const RHITextureUsage finalUsage = FindFinalTextureUsage(capture, ownedTargetTags[t]);
+                                    uint64_t                            hash = 0u;
+                                    zen::zrl::raster_host::VisualTarget captured;
+                                    HeapVector<uint8_t>* const pixelDst   = retainPixels ? &captured.rgbaPixels : nullptr;
+                                    const RHITextureUsage      finalUsage = FindFinalTextureUsage(capture, ownedTargetTags[t]);
                                     ok = ReadbackAndHashRgba8(executor, context, ownedTargets[t].Get(), args.width, args.height,
-                                                              finalUsage, hash);
+                                                              finalUsage, hash, pixelDst);
                                     if (ok)
                                     {
                                         std::printf("[Target:%zu] extent=%ux%u fnv=0x%016llx\n", t, args.width, args.height,
                                                     static_cast<unsigned long long>(hash));
+                                        if (retainPixels)
+                                        {
+                                            captured.name   = ownedTargetTags[t];
+                                            captured.width  = args.width;
+                                            captured.height = args.height;
+                                            captured.hash   = hash;
+                                            outTargets.push_back(std::move(captured));
+                                        }
                                     }
                                 }
                             }
@@ -584,6 +718,52 @@ bool RunFixedHost(const HostArgs& args)
         }
 
         executor.WaitDeviceIdle();
+    }
+
+    return ok;
+}
+
+bool RunFixedHost(const HostArgs& args)
+{
+    const bool wantOutput   = !args.expectFail && !args.outputPath.empty();
+    const bool wantPreview  = ShouldShowPreview(args);
+    const bool retainPixels = wantOutput || wantPreview;
+
+    std::string                                     pipelineName;
+    HeapVector<zen::zrl::raster_host::VisualTarget> targets;
+    bool                                            ok = ExecuteGpuPipeline(args, retainPixels, pipelineName, targets);
+
+    if (ok && wantOutput)
+    {
+        std::string err;
+        ok = zen::zrl::raster_host::SaveTargetsAsPng(targets, args.outputPath, args.zrlPath, err);
+        if (!ok)
+        {
+            std::fprintf(stderr, "PNG output failed: %s\n", err.c_str());
+        }
+    }
+
+    if (ok && wantPreview)
+    {
+        if (targets.empty())
+        {
+            if (args.previewMode == PreviewMode::eShow)
+            {
+                std::fprintf(stderr, "Preview failed: pipeline produced no image targets.\n");
+                ok = false;
+            }
+        }
+        else
+        {
+            const std::string_view titleContext =
+                pipelineName.empty() ? std::string_view(args.zrlPath) : std::string_view(pipelineName);
+            std::string err;
+            ok = zen::zrl::raster_host::ShowTargetsPreviewWindow(titleContext, targets, err);
+            if (!ok)
+            {
+                std::fprintf(stderr, "Preview failed: %s\n", err.c_str());
+            }
+        }
     }
 
     return args.expectFail ? !ok : ok;

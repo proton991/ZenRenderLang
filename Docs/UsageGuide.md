@@ -124,6 +124,24 @@ zrlc inspect --profile compute MyOffsetEffect.zrl
 ZenRenderLangComputeHost MyOffsetEffect.zrl --elements 133 --verify-offset 100 --threaded --async on
 ```
 
+### Raster host visual output (Windows)
+
+`ZenRenderLangRasterHost` (`Examples/RasterHost/Main.cpp`) runs raster and mixed compute+raster `.zrl` pipelines and reuses the single RGBA8 readback per target for optional Windows visual output (releasing GPU resources before opening any preview window):
+
+- **Interactive default:** When run on Windows with `stdout` connected to an interactive console, a native Win32 preview window opens automatically showing all rendered targets side by side at their true aspect ratio (resizable; close window or press `Esc` to exit).
+- **Nonblocking automation:** Preview is disabled automatically when `stdout` is redirected/piped or when `--expect-fail`, `--no-show`, or `--output` is passed.
+- **`--show` / `--no-show`:** Force preview on (even when `stdout` is redirected or combined with `--output`) or explicitly disable it.
+- **`--output <file.png>`:** Save RGBA8 output(s) as PNG via WIC (`file.png` for a single target; `file.png`, `file-1.png`, ... for multiple targets) and print actual output paths and FNV-1a hashes. Output paths must end in `.png` and cannot overwrite the input `.zrl`.
+- **Platform support:** `--show` and `--output` are Windows-only and are rejected on other platforms.
+
+```powershell
+# Interactive preview window on Windows (shows targetA and targetB side by side)
+ZenRenderLangRasterHost Examples/RasterHost/MixedComputeRaster.zrl --width 320 --height 180 --flag 1
+
+# Nonblocking PNG export (writes out.png and out-1.png)
+ZenRenderLangRasterHost Examples/RasterHost/MixedComputeRaster.zrl --width 320 --height 180 --flag 1 --output out.png
+```
+
 ---
 
 ## 2. Shader setup and `ProgramContract`
